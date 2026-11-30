@@ -103,20 +103,6 @@ RUN set -eux; \
       > /etc/ssh/ssh_config.d/10-accept-new.conf; \
     chmod 0644 /etc/ssh/ssh_config.d/10-accept-new.conf
 
-# ── MemPalace CLI (Python) ───────────────────────────────────────────────────
-# Local-first AI memory CLI (https://github.com/MemPalace/mempalace). Installed
-# SYSTEM-WIDE into a venv under /opt — OUTSIDE the /home/coder volume that
-# shadows home at runtime — and symlinked onto the system PATH, so it survives
-# every workspace start with no per-boot cost. Its MCP server is registered in
-# the agent startup_script; data persists under ~/.mempalace on the home volume.
-RUN apt-get update \
- && apt-get install -y --no-install-recommends python3 python3-venv \
- && python3 -m venv /opt/mempalace \
- && /opt/mempalace/bin/pip install --no-cache-dir mempalace \
- && ln -sf /opt/mempalace/bin/mempalace /usr/local/bin/mempalace \
- && apt-get clean \
- && rm -rf /var/lib/apt/lists/*
-
 # ── GitHub CLI (gh) ──────────────────────────────────────────────────────────
 # Official apt repo (cli.github.com), arch-aware. Auth is per-user at runtime:
 # run `gh auth login` once per workspace — the token persists in ~/.config/gh
@@ -253,7 +239,7 @@ RUN usermod -s /bin/bash coder
 ENV SHELL=/bin/bash
 
 # Shared-Claude self-test — operator-facing diagnostic for the per-owner shared
-# Claude volume (~/.claude-shared) + MemPalace wiring. The script is staged into
+# Claude volume (~/.claude-shared). The script is staged into
 # this build context by scripts/push-templates.sh (the docker build context only
 # sees the template dir; the canonical, reviewed source lives at
 # scripts/claude-share-selftest.sh in the repo). Installed at a system path so

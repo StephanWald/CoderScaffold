@@ -2,7 +2,7 @@
 
 A Coder workspace template for Flutter and Dart development with batteries-included AI
 tooling. It mirrors the structure of the `python-ai` and `java-fullstack` templates —
-the same Claude Code, MCP, GSD, and MemPalace plumbing — with the language toolchain
+the same Claude Code, MCP, and GSD plumbing — with the language toolchain
 replaced by the Flutter SDK (which bundles Dart).
 
 ## What it provides
@@ -23,8 +23,6 @@ replaced by the Flutter SDK (which bundles Dart).
   interactive OAuth — no API key required by default.
 - **webforJ MCP server** — `https://mcp.webforj.com/` registered in every workspace for this
   owner automatically (shared cross-template plumbing).
-- **MemPalace MCP** — local AI memory; `mempalace mcp serve` wired into the shared Claude
-  config, palace initialized on first start.
 - **GSD** (gsd-core) — installed once into the per-owner shared Claude volume.
 - **docker-outside-of-docker** — the Docker CLI + Compose plugin drive the host daemon via
   the bind-mounted socket (`docker` / `docker compose` available in the workspace).
@@ -68,7 +66,7 @@ coder templates push flutter --directory templates/flutter/ -y
 # Server-side display metadata (not Terraform-managed — set after the first push)
 coder templates edit flutter \
   --display-name "Flutter / Dart" \
-  --description "Flutter workspace: selectable channel (stable/beta), Flutter SDK + bundled Dart, Node LTS, VS Code (browser + desktop, Dart/Flutter extensions), IntelliJ IDEA, Claude Code + MCP + GSD + MemPalace." \
+  --description "Flutter workspace: selectable channel (stable/beta), Flutter SDK + bundled Dart, Node LTS, VS Code (browser + desktop, Dart/Flutter extensions), IntelliJ IDEA, Claude Code + MCP + GSD." \
   --icon "/icon/flutter.svg"
 ```
 
@@ -94,7 +92,7 @@ checks are deferred per project memory: "Infra needs a live deploy gate."
 - [ ] Workspace builds for each channel: `stable` and `beta`
 - [ ] `flutter --version` / `dart --version` succeed in a fresh login shell and report the
       selected channel; `flutter doctor` runs
-- [ ] `flutter`, `dart`, `node`, `npm`, `npx`, `git`, `gh`, and `mempalace` are all on PATH
+- [ ] `flutter`, `dart`, `node`, `npm`, `npx`, `git`, and `gh` are all on PATH
 - [ ] `flutter create demo && cd demo && flutter build web` succeeds (end-to-end toolchain)
 - [ ] IDE buttons appear and open correctly: VS Code (browser, with Dart + Flutter
       extensions pre-installed), VS Code Desktop, IntelliJ IDEA Ultimate (JetBrains Gateway)
@@ -103,7 +101,7 @@ checks are deferred per project memory: "Infra needs a live deploy gate."
       `claude-code @ 5.2.0`; confirm the code-server `extensions` ids
       (`Dart-Code.dart-code`, `Dart-Code.flutter`) install from Open VSX
 - [ ] Confirm the `/icon/flutter.svg` icon resolves in the Coder UI (fallback: `/icon/dart.svg`)
-- [ ] Claude Code, webforJ MCP server, MemPalace MCP server, and GSD are all present and
+- [ ] Claude Code, webforJ MCP server, and GSD are all present and
       functional in the owner-shared volume
 - [ ] `docker` / `docker compose` reach the host daemon from inside the workspace (verify the
       `docker_group_id` matches the host socket GID: `stat -c '%g' /var/run/docker.sock`)
