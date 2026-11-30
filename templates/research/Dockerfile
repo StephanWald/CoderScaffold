@@ -143,17 +143,11 @@ RUN set -eux; \
       > /etc/ssh/ssh_config.d/10-accept-new.conf; \
     chmod 0644 /etc/ssh/ssh_config.d/10-accept-new.conf
 
-# ── MemPalace CLI (Python) ───────────────────────────────────────────────────
-# Local-first AI memory CLI (https://github.com/MemPalace/mempalace). Installed
-# SYSTEM-WIDE into a venv under /opt — OUTSIDE the /home/coder volume that
-# shadows home at runtime — and symlinked onto the system PATH, so it survives
-# every workspace start with no per-boot cost. Its MCP server is registered in
-# the agent startup_script; data persists under ~/.mempalace on the home volume.
+# ── tmux (terminal multiplexer for durable interactive sessions) ─────────────
+# Keeps Coder browser web-terminal sessions durable across client disconnects. The
+# auto-attach snippet and /etc/tmux.conf below configure it.
 RUN apt-get update \
- && apt-get install -y --no-install-recommends python3 python3-venv tmux \
- && python3 -m venv /opt/mempalace \
- && /opt/mempalace/bin/pip install --no-cache-dir mempalace \
- && ln -sf /opt/mempalace/bin/mempalace /usr/local/bin/mempalace \
+ && apt-get install -y --no-install-recommends tmux \
  && apt-get clean \
  && rm -rf /var/lib/apt/lists/*
 
@@ -205,7 +199,7 @@ RUN mkdir -p -m 755 /etc/apt/keyrings \
 #       but is NOT appropriate for a shared or multi-tenant team deployment.
 
 # ── tmux auto-attach (durable interactive sessions) ──────────────────────────
-# tmux was installed above (folded into the MemPalace apt layer). Drop a guarded
+# tmux was installed above (dedicated tmux apt layer). Drop a guarded
 # auto-attach snippet into /etc/profile.d/ (image layer, not home — /home/coder is
 # a Docker volume that shadows the image at runtime, so anything written under home
 # would be invisible in a running workspace). The snippet is POSIX-sh safe (sourced
@@ -344,7 +338,7 @@ RUN set -eux; \
     chown -R coder:coder /usr/lib/node_modules/@companion-ai/feynman
 
 # Shared-Claude self-test — operator-facing diagnostic for the per-owner shared
-# Claude volume (~/.claude-shared) + MemPalace wiring. The script is staged into
+# Claude volume (~/.claude-shared). The script is staged into
 # this build context by scripts/push-templates.sh (the docker build context only
 # sees the template dir; the canonical, reviewed source lives at
 # scripts/claude-share-selftest.sh in the repo). Installed at a system path so

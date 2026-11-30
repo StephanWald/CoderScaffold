@@ -483,21 +483,31 @@ resource "coder_agent" "main" {
       echo "WARN: node not found; skipping Playwright MCP registration" >&2
     fi
 
-    # ── MemPalace MCP server — preconfigure in user-scope Claude config ────────
-    # Registers MemPalace's stdio MCP server under "mcpServers". Idempotent and
-    # non-fatal under set -e (WR-03 warn-and-continue).
+    # ── MemPalace decommission — drop stale MCP entry + home symlink ──────────
+    # MemPalace was removed from the workspace templates. Earlier template
+    # versions registered an MCP server entry in the shared per-owner
+    # ~/.claude.json; left in place it surfaces as a failed MCP server in every
+    # workspace of this owner. Delete that entry, writing ONLY when it was
+    # present (idempotent; an unreadable or unparseable file is left untouched),
+    # and drop the dangling home-directory symlink. Palace data on the shared
+    # volume is never deleted. WR-03: every step is non-fatal under set -e —
+    # warn and continue, never abort startup.
     if command -v node >/dev/null 2>&1; then
       CLAUDE_JSON="$CLAUDE_SHARED/dot-claude.json" node -e '
         const fs = require("fs");
         const f = process.env.CLAUDE_JSON;
-        let cfg = {};
-        try { cfg = JSON.parse(fs.readFileSync(f, "utf8") || "{}") || {}; } catch (e) {}
-        cfg.mcpServers = cfg.mcpServers || {};
-        cfg.mcpServers.mempalace = { command: "/opt/mempalace/bin/mempalace-mcp", args: [] };
-        fs.writeFileSync(f, JSON.stringify(cfg, null, 2) + "\n");
-      ' || echo "WARN: could not register MemPalace MCP server; continuing" >&2
-    else
-      echo "WARN: node not found; skipping MemPalace MCP registration" >&2
+        let cfg;
+        try { cfg = JSON.parse(fs.readFileSync(f, "utf8") || "{}"); } catch (e) { process.exit(0); }
+        const s = cfg && cfg.mcpServers;
+        if (s && typeof s === "object" && Object.prototype.hasOwnProperty.call(s, "mempalace")) {
+          delete s.mempalace;
+          fs.writeFileSync(f, JSON.stringify(cfg, null, 2) + "\n");
+        }
+      ' || echo "WARN: could not remove stale MemPalace MCP entry; continuing" >&2
+    fi
+    if [ -L "$HOME/.mempalace" ]; then
+      rm -f "$HOME/.mempalace" \
+        || echo "WARN: could not remove stale ~/.mempalace symlink; continuing" >&2
     fi
 
     # ── GSD (gsd-core) — install-once into the shared per-owner ~/.claude ────────
@@ -612,29 +622,6 @@ resource "coder_agent" "main" {
       fi
     fi
 
-    # ── MemPalace — relocate the palace onto the per-owner shared volume ──────
-    # The palace lives at $CLAUDE_SHARED/mempalace (per-owner Docker volume, the
-    # same one that carries ~/.claude above), so memories captured in one
-    # workspace are visible in every other workspace of the same owner.
-    # ~/.mempalace becomes a symlink so the CLI/MCP server work unchanged.
-    # WR-01: a pre-existing real ~/.mempalace is migrated first and removed ONLY
-    # if the copy succeeded or the source was empty — a masked copy failure on a
-    # non-empty dir must NEVER be followed by rm -rf.
-    # WR-03: every step is non-fatal under set -e — warn and continue.
-    mkdir -p "$CLAUDE_SHARED/mempalace" \
-      || echo "WARN: could not create $CLAUDE_SHARED/mempalace; continuing" >&2
-    if [ ! -L "$HOME/.mempalace" ] && [ -d "$HOME/.mempalace" ]; then
-      if cp -an "$HOME/.mempalace/." "$CLAUDE_SHARED/mempalace/" 2>/dev/null \
-         || [ -z "$(ls -A "$HOME/.mempalace" 2>/dev/null)" ]; then
-        rm -rf "$HOME/.mempalace" \
-          || echo "WARN: could not remove migrated ~/.mempalace; continuing" >&2
-      else
-        echo "WARN: could not migrate ~/.mempalace into $CLAUDE_SHARED/mempalace; leaving original in place" >&2
-      fi
-    fi
-    ln -sfn "$CLAUDE_SHARED/mempalace" "$HOME/.mempalace" \
-      || echo "WARN: could not symlink ~/.mempalace; continuing" >&2
-
     # ── Codex CLI — share config/auth on the per-owner shared volume ──────────
     # Codex config/auth/sessions live at $CLAUDE_SHARED/codex (the same
     # per-owner Docker volume that carries ~/.claude above), so signing in to
@@ -659,22 +646,6 @@ resource "coder_agent" "main" {
     ln -sfn "$CLAUDE_SHARED/codex" "$HOME/.codex" \
       || echo "WARN: could not symlink ~/.codex; continuing" >&2
 
-    # ── MemPalace — initialize the palace for the project ─────────────────────
-    # Bootstraps the shared palace ($CLAUDE_SHARED/mempalace, reached via the
-    # ~/.mempalace symlink) once, scoped to the project folder. The guard tests
-    # the shared palace is empty/uninitialized — ~/.mempalace is now always a
-    # symlink, so an absence test would never fire. Idempotent and non-fatal
-    # (WR-03).
-    if command -v mempalace >/dev/null 2>&1 && [ -z "$(ls -A "$CLAUDE_SHARED/mempalace" 2>/dev/null)" ]; then
-      mempalace init --yes "$PROJECT_DIR" \
-        || echo "WARN: mempalace init failed; continuing" >&2
-    fi
-
-    # NOTE: the BBjServices launch deliberately does NOT run here — a process
-    # backgrounded from startup_script inherits the script's output pipes
-    # (Coder warns "output pipes were not closed after 10s" and may terminate
-    # the child). It runs as its own coder_script resource below, in
-    # parallel, non-blocking, with a per-script log in the dashboard.
   EOT
 
   env = {

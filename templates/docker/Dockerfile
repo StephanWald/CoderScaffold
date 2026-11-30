@@ -170,7 +170,7 @@ RUN usermod -s /bin/bash coder
 ENV SHELL=/bin/bash
 
 # Shared-Claude self-test — operator-facing diagnostic for the per-owner shared
-# Claude volume (~/.claude-shared) + MemPalace wiring. The script is staged into
+# Claude volume (~/.claude-shared). The script is staged into
 # this build context by scripts/push-templates.sh (the docker build context only
 # sees the template dir; the canonical, reviewed source lives at
 # scripts/claude-share-selftest.sh in the repo). Installed at a system path so

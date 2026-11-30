@@ -265,6 +265,33 @@ resource "coder_agent" "main" {
       echo "WARN: node not found; skipping webforJ MCP registration" >&2
     fi
 
+    # ── MemPalace decommission — drop stale MCP entry + home symlink ──────────
+    # MemPalace was removed from the workspace templates. Earlier template
+    # versions registered an MCP server entry in the shared per-owner
+    # ~/.claude.json; left in place it surfaces as a failed MCP server in every
+    # workspace of this owner. Delete that entry, writing ONLY when it was
+    # present (idempotent; an unreadable or unparseable file is left untouched),
+    # and drop the dangling home-directory symlink. Palace data on the shared
+    # volume is never deleted. WR-03: every step is non-fatal under set -e —
+    # warn and continue, never abort startup.
+    if command -v node >/dev/null 2>&1; then
+      CLAUDE_JSON="$CLAUDE_SHARED/dot-claude.json" node -e '
+        const fs = require("fs");
+        const f = process.env.CLAUDE_JSON;
+        let cfg;
+        try { cfg = JSON.parse(fs.readFileSync(f, "utf8") || "{}"); } catch (e) { process.exit(0); }
+        const s = cfg && cfg.mcpServers;
+        if (s && typeof s === "object" && Object.prototype.hasOwnProperty.call(s, "mempalace")) {
+          delete s.mempalace;
+          fs.writeFileSync(f, JSON.stringify(cfg, null, 2) + "\n");
+        }
+      ' || echo "WARN: could not remove stale MemPalace MCP entry; continuing" >&2
+    fi
+    if [ -L "$HOME/.mempalace" ]; then
+      rm -f "$HOME/.mempalace" \
+        || echo "WARN: could not remove stale ~/.mempalace symlink; continuing" >&2
+    fi
+
     # ── GSD (gsd-core) — install-once into the shared per-owner ~/.claude ────────
     # GSD installs under ~/.claude (skills, agents, gsd-core/bin), which is the
     # shared per-owner volume — so a single install persists across every one of
@@ -604,7 +631,7 @@ module "claude-code" {
 
 # ── Self-Test app ─────────────────────────────────────────────────────────────
 # Command-type coder_app (has `command`, no `url`): the button opens a web
-# terminal running the shared-Claude/MemPalace self-test baked into the image at
+# terminal running the shared-Claude self-test baked into the image at
 # /usr/local/bin/claude-share-selftest (staged into the build context by
 # scripts/push-templates.sh). Exit 0 = all checks passed. No healthcheck — that
 # is a url-app-only feature.

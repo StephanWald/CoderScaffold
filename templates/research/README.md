@@ -28,8 +28,6 @@ environment.
   interactive OAuth — no API key required by default.
 - **webforJ MCP server** — `https://mcp.webforj.com/` registered in every workspace for this
   owner automatically.
-- **MemPalace MCP** — local AI memory; `mempalace mcp serve` wired into the shared Claude
-  config.
 - **GSD** (gsd-core) — installed once into the per-owner shared Claude volume.
 - **Feynman AI research agent** (`@companion-ai/feynman`) — the open-source AI research agent
   that reads papers, searches the web, writes research drafts, plans experiments, and cites
@@ -136,7 +134,7 @@ deferred per project memory: "Infra needs a live deploy gate."
 - [ ] IDE buttons appear and open correctly: VS Code (browser), VS Code Desktop, PyCharm Professional (JetBrains Gateway)
 - [ ] JupyterLab app button appears in the workspace and launches JupyterLab successfully
 - [ ] Confirm the vscode-desktop module (`registry.coder.com/coder/vscode-desktop/coder @ 1.1.0`) and jupyterlab module (`registry.coder.com/coder/jupyterlab/coder @ 1.1.0`) source/version pins resolve at push time; bump pins if the registry has newer versions or if either module does not exist (activate the commented `coder_app` fallback for JupyterLab)
-- [ ] Claude Code, webforJ MCP server, MemPalace MCP server, and GSD are all present and functional in the owner-shared volume
+- [ ] Claude Code, webforJ MCP server, and GSD are all present and functional in the owner-shared volume
 - [ ] Second/third start emits no startup_script errors (idempotence gate)
 - [ ] `feynman --version` succeeds in a fresh login shell (system PATH; not shadowed by the home volume)
 - [ ] `feynman setup` runs and its config persists across a workspace stop/start

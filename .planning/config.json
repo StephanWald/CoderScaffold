@@ -46,7 +46,7 @@
     "_auto_chain_active": false
   },
   "mempalace": {
-    "enabled": true,
+    "enabled": false,
     "memory_mode": "augment",
     "wing": "",
     "recall_on_discuss": true,

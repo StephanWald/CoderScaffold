@@ -1,6 +1,6 @@
 # templates/python-ai/main.tf
 # Python / AI workspace template — a daily-driver for Python-first projects with
-# first-class AI tooling (Claude Code, MemPalace MCP, GSD, JupyterLab).
+# first-class AI tooling (Claude Code, MCP, GSD, JupyterLab).
 #
 # Provisions Coder workspaces as Docker containers on the host, pre-loaded with:
 #   - a build-time-selected CPython (3.13/3.12/3.11) via uv
@@ -9,7 +9,7 @@
 #   - JupyterLab (browser notebook / lab environment)
 #   - Node.js LTS (npm/npx) for Claude Code CLI, GSD, and node JSON merges
 #   - VS Code (code-server browser) + VS Code Desktop + PyCharm Professional (Gateway)
-#   - Claude Code CLI + webforJ MCP + MemPalace MCP, per-owner shared config
+#   - Claude Code CLI + webforJ MCP, per-owner shared config
 #   - GSD (gsd-core)
 #   - an OPTIONAL git repo cloned on first start (prompted at creation)
 #
@@ -319,27 +319,31 @@ resource "coder_agent" "main" {
       echo "WARN: node not found; skipping Playwright MCP registration" >&2
     fi
 
-    # ── MemPalace MCP server — preconfigure in user-scope Claude config ────────
-    # Registers MemPalace's stdio MCP server (the system-wide `mempalace` CLI baked
-    # into the image, run as `mempalace mcp serve`) under the top-level "mcpServers"
-    # key of the shared ~/.claude.json, so every workspace for this owner has local
-    # memory available out of the box. Merged with node (guaranteed present) so
-    # existing config and auth are preserved. Idempotent: re-asserts the entry on
-    # every start without duplicating. Non-fatal under set -e (WR-03 warn-and-
-    # continue): a missing node or a write failure must NEVER abort the
-    # startup_script — log and continue.
+    # ── MemPalace decommission — drop stale MCP entry + home symlink ──────────
+    # MemPalace was removed from the workspace templates. Earlier template
+    # versions registered an MCP server entry in the shared per-owner
+    # ~/.claude.json; left in place it surfaces as a failed MCP server in every
+    # workspace of this owner. Delete that entry, writing ONLY when it was
+    # present (idempotent; an unreadable or unparseable file is left untouched),
+    # and drop the dangling home-directory symlink. Palace data on the shared
+    # volume is never deleted. WR-03: every step is non-fatal under set -e —
+    # warn and continue, never abort startup.
     if command -v node >/dev/null 2>&1; then
       CLAUDE_JSON="$CLAUDE_SHARED/dot-claude.json" node -e '
         const fs = require("fs");
         const f = process.env.CLAUDE_JSON;
-        let cfg = {};
-        try { cfg = JSON.parse(fs.readFileSync(f, "utf8") || "{}") || {}; } catch (e) {}
-        cfg.mcpServers = cfg.mcpServers || {};
-        cfg.mcpServers.mempalace = { command: "/opt/mempalace/bin/mempalace-mcp", args: [] };
-        fs.writeFileSync(f, JSON.stringify(cfg, null, 2) + "\n");
-      ' || echo "WARN: could not register MemPalace MCP server; continuing" >&2
-    else
-      echo "WARN: node not found; skipping MemPalace MCP registration" >&2
+        let cfg;
+        try { cfg = JSON.parse(fs.readFileSync(f, "utf8") || "{}"); } catch (e) { process.exit(0); }
+        const s = cfg && cfg.mcpServers;
+        if (s && typeof s === "object" && Object.prototype.hasOwnProperty.call(s, "mempalace")) {
+          delete s.mempalace;
+          fs.writeFileSync(f, JSON.stringify(cfg, null, 2) + "\n");
+        }
+      ' || echo "WARN: could not remove stale MemPalace MCP entry; continuing" >&2
+    fi
+    if [ -L "$HOME/.mempalace" ]; then
+      rm -f "$HOME/.mempalace" \
+        || echo "WARN: could not remove stale ~/.mempalace symlink; continuing" >&2
     fi
 
     # ── GSD (gsd-core) — install-once into the shared per-owner ~/.claude ────────
@@ -369,29 +373,6 @@ resource "coder_agent" "main" {
       fi
     fi
 
-    # ── MemPalace — relocate the palace onto the per-owner shared volume ──────
-    # The palace lives at $CLAUDE_SHARED/mempalace (per-owner Docker volume, the
-    # same one that carries ~/.claude above), so memories captured in one
-    # workspace are visible in every other workspace of the same owner.
-    # ~/.mempalace becomes a symlink so the CLI/MCP server work unchanged.
-    # WR-01: a pre-existing real ~/.mempalace is migrated first and removed ONLY
-    # if the copy succeeded or the source was empty — a masked copy failure on a
-    # non-empty dir must NEVER be followed by rm -rf.
-    # WR-03: every step is non-fatal under set -e — warn and continue.
-    mkdir -p "$CLAUDE_SHARED/mempalace" \
-      || echo "WARN: could not create $CLAUDE_SHARED/mempalace; continuing" >&2
-    if [ ! -L "$HOME/.mempalace" ] && [ -d "$HOME/.mempalace" ]; then
-      if cp -an "$HOME/.mempalace/." "$CLAUDE_SHARED/mempalace/" 2>/dev/null \
-         || [ -z "$(ls -A "$HOME/.mempalace" 2>/dev/null)" ]; then
-        rm -rf "$HOME/.mempalace" \
-          || echo "WARN: could not remove migrated ~/.mempalace; continuing" >&2
-      else
-        echo "WARN: could not migrate ~/.mempalace into $CLAUDE_SHARED/mempalace; leaving original in place" >&2
-      fi
-    fi
-    ln -sfn "$CLAUDE_SHARED/mempalace" "$HOME/.mempalace" \
-      || echo "WARN: could not symlink ~/.mempalace; continuing" >&2
-
     # ── Codex CLI — share config/auth on the per-owner shared volume ──────────
     # Codex config/auth/sessions live at $CLAUDE_SHARED/codex (the same
     # per-owner Docker volume that carries ~/.claude above), so signing in to
@@ -415,39 +396,6 @@ resource "coder_agent" "main" {
     fi
     ln -sfn "$CLAUDE_SHARED/codex" "$HOME/.codex" \
       || echo "WARN: could not symlink ~/.codex; continuing" >&2
-
-    # ── MemPalace — initialize the palace for the project ─────────────────────
-    # Bootstraps the shared palace ($CLAUDE_SHARED/mempalace, reached via the
-    # ~/.mempalace symlink) once, scoped to the project folder, so MemPalace
-    # recall/capture works from first start. PROJECT_DIR is the cloned repo path
-    # when the optional git_repo parameter was supplied, else $HOME — so init is
-    # best-effort whether or not a repo was cloned. Guarded on the `mempalace`
-    # CLI being present AND the shared palace being empty/uninitialized —
-    # ~/.mempalace is now always a symlink, so an absence test would never fire
-    # (idempotent: never re-inits an existing palace). Non-fatal (WR-03): a
-    # missing binary or an init failure must NEVER abort the startup_script —
-    # warn and continue.
-    if command -v mempalace >/dev/null 2>&1 && [ -z "$(ls -A "$CLAUDE_SHARED/mempalace" 2>/dev/null)" ]; then
-      mempalace init --yes "$PROJECT_DIR" \
-        || echo "WARN: mempalace init failed; continuing" >&2
-    fi
-
-    # ── GSD MemPalace capability — enable for a cloned GSD-managed project ────
-    # If the cloned project is GSD-managed (.planning/config.json present) and
-    # gsd-tools is installed (on the shared per-owner ~/.claude volume), flip
-    # mempalace.enabled to true so GSD recall/capture uses MemPalace by default.
-    # config-get first: skip the write entirely when already enabled (idempotent,
-    # no gratuitous writes). Disclosed trade-off (operator-accepted): when the
-    # committed config has mempalace disabled, this write dirties the cloned
-    # repo's working tree. WR-03: every path is non-fatal under set -e — warn
-    # and continue, never abort startup.
-    GSD_TOOLS="$HOME/.claude/gsd-core/bin/gsd-tools.cjs"
-    if [ -f "$GSD_TOOLS" ] && [ -f "$PROJECT_DIR/.planning/config.json" ]; then
-      if [ "$(node "$GSD_TOOLS" config-get mempalace.enabled --project-dir "$PROJECT_DIR" 2>/dev/null)" != "true" ]; then
-        node "$GSD_TOOLS" config-set mempalace.enabled true --project-dir "$PROJECT_DIR" \
-          || echo "WARN: could not enable GSD MemPalace in $PROJECT_DIR; continuing" >&2
-      fi
-    fi
 
   EOT
 
@@ -753,7 +701,7 @@ module "claude-code" {
 
 # ── Self-Test app ─────────────────────────────────────────────────────────────
 # Command-type coder_app (has `command`, no `url`): the button opens a web
-# terminal running the shared-Claude/MemPalace self-test baked into the image at
+# terminal running the shared-Claude self-test baked into the image at
 # /usr/local/bin/claude-share-selftest (staged into the build context by
 # scripts/push-templates.sh). Exit 0 = all checks passed. No healthcheck — that
 # is a url-app-only feature.

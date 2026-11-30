@@ -179,69 +179,6 @@ knowledge() {
     || fail "control answered with canary $b_hits times — test invalid (fact leaked outside shared memory?)"
 }
 
-# ── MemPalace probe: is it installed, initialized, and does memory travel? ────
-# Evidence layers:
-#   1. CLI + MCP registration present (template wiring reached this workspace)
-#   2. palace initialized (~/.mempalace exists)
-#   3. cross-workspace canary: seed a drawer here, search for a peer's drawer.
-#      NOTE: ~/.mempalace lives on the PER-WORKSPACE home volume, not the shared
-#      ~/.claude-shared volume — cross-visibility is EXPECTED TO FAIL today.
-#      This probe measures that gap; it turns PASS if the palace is ever moved
-#      onto the shared volume.
-mempalace_probe() {
-  echo "== MEMPALACE =="
-  if command -v mempalace >/dev/null 2>&1; then
-    pass "mempalace CLI present ($(command -v mempalace))"
-  else
-    fail "mempalace CLI not installed — capability can never fire here"
-    return
-  fi
-
-  CFGJSON="$CFG/.claude.json" node -e '
-    const c = JSON.parse(require("fs").readFileSync(process.env.CFGJSON, "utf8") || "{}");
-    process.exit((c.mcpServers || {}).mempalace ? 0 : 1);
-  ' 2>/dev/null \
-    && pass "mempalace MCP server registered in shared Claude config" \
-    || fail "mempalace MCP server NOT registered"
-
-  if [ -d "$HOME/.mempalace" ]; then
-    pass "palace initialized (~/.mempalace exists)"
-  else
-    fail "palace never initialized — mempalace init did not run or failed"
-    return
-  fi
-
-  # is the palace on the shared volume or the per-workspace home volume?
-  if [ -L "$HOME/.mempalace" ] && [ "$(readlink -f "$HOME/.mempalace")" = "$SHARED/mempalace" ]; then
-    pass "palace lives on the SHARED volume — cross-workspace memory possible"
-  else
-    local_ "palace is per-workspace (home volume) — captures do NOT cross workspaces"
-  fi
-
-  # cross-workspace canary via search (mirrors the nonce test, semantic layer)
-  local mtok="palace-canary-$WS"
-  mkdir -p "$SELFTEST"
-  echo "$mtok" >> "$SELFTEST/palace-canaries.txt"
-  printf 'MemPalace self-test drawer from %s: token %s\n' "$WS" "$mtok" \
-    > "/tmp/palace-canary-$WS.md"
-  mempalace mine "/tmp/palace-canary-$WS.md" >/dev/null 2>&1 \
-    || local_ "mempalace mine failed (non-fatal — check CLI version/flags)"
-  local peer_hits=0 peer_total=0 t
-  while read -r t; do
-    [ "$t" = "$mtok" ] && continue
-    peer_total=$((peer_total+1))
-    mempalace search "$t" 2>/dev/null | grep -q "$t" && peer_hits=$((peer_hits+1))
-  done < "$SELFTEST/palace-canaries.txt"
-  local_ "peer palace canaries found: $peer_hits/$peer_total"
-  if [ "$peer_total" -eq 0 ]; then
-    local_ "no peer canaries yet — run this in a second workspace to measure sharing"
-  elif [ "$peer_hits" -gt 0 ]; then
-    pass "MemPalace memory crosses workspaces"
-  else
-    local_ "EXPECTED GAP: peer canaries not retrievable — palace is per-workspace"
-  fi
-}
-
 cleanup() {
   echo "== CLEANUP =="
   [ -f "$CFG/CLAUDE.md" ] && sed -i "/$MARKER/,\$d" "$CFG/CLAUDE.md" && pass "canary removed from CLAUDE.md"
@@ -252,10 +189,9 @@ case "${1:-all}" in
   plumbing)  plumbing ;;
   seed)      seed ;;
   knowledge) knowledge ;;
-  mempalace) mempalace_probe ;;
   cleanup)   cleanup ;;
-  all)       plumbing; seed; knowledge; mempalace_probe ;;
-  *) echo "usage: $0 {plumbing|seed|knowledge|mempalace|all|cleanup}"; exit 2 ;;
+  all)       plumbing; seed; knowledge ;;
+  *) echo "usage: $0 {plumbing|seed|knowledge|all|cleanup}"; exit 2 ;;
 esac
 
 echo "== RESULT: $PASS passed, $FAIL failed =="

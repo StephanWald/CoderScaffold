@@ -1,8 +1,8 @@
 # Python AI Workspace Template
 
 A Coder workspace template for Python-first development with batteries-included AI tooling.
-It mirrors the structure of the `java-fullstack` template — the same Claude Code, MCP, GSD,
-and MemPalace plumbing — with the Java/Maven toolchain replaced by a uv-managed Python stack
+It mirrors the structure of the `java-fullstack` template — the same Claude Code, MCP, and GSD
+plumbing — with the Java/Maven toolchain replaced by a uv-managed Python stack
 plus AI SDKs and JupyterLab.
 
 ## What it provides
@@ -27,8 +27,6 @@ plus AI SDKs and JupyterLab.
   interactive OAuth — no API key required by default.
 - **webforJ MCP server** — `https://mcp.webforj.com/` registered in every workspace for this
   owner automatically.
-- **MemPalace MCP** — local AI memory; `mempalace mcp serve` wired into the shared Claude
-  config.
 - **GSD** (gsd-core) — installed once into the per-owner shared Claude volume.
 - **Optional git clone** — prompted at workspace creation; when supplied, the repo is cloned
   on first start and all editors open that checkout.
@@ -91,5 +89,5 @@ deferred per project memory: "Infra needs a live deploy gate."
 - [ ] IDE buttons appear and open correctly: VS Code (browser), VS Code Desktop, PyCharm Professional (JetBrains Gateway)
 - [ ] JupyterLab app button appears in the workspace and launches JupyterLab successfully
 - [ ] Confirm the vscode-desktop module (`registry.coder.com/coder/vscode-desktop/coder @ 1.1.0`) and jupyterlab module (`registry.coder.com/coder/jupyterlab/coder @ 1.1.0`) source/version pins resolve at push time; bump pins if the registry has newer versions or if either module does not exist (activate the commented `coder_app` fallback for JupyterLab)
-- [ ] Claude Code, webforJ MCP server, MemPalace MCP server, and GSD are all present and functional in the owner-shared volume
+- [ ] Claude Code, webforJ MCP server, and GSD are all present and functional in the owner-shared volume
 - [ ] Second/third start emits no startup_script errors (idempotence gate)

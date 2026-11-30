@@ -564,7 +564,7 @@ just run the `git clone` manually once.
 
 The `templates/python-ai/` directory is a workspace template for **Python-first development**
 with first-class AI tooling. It mirrors the structure and proven idioms of the Java full-stack
-template (same Claude Code / MCP / GSD / MemPalace plumbing, same owner-shared volume pattern)
+template (same Claude Code / MCP / GSD plumbing, same owner-shared volume pattern)
 with the Java/Maven toolchain replaced by:
 
 - **uv-managed CPython** — selectable at workspace creation (3.13, 3.12, or 3.11); build-time
