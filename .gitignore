@@ -55,3 +55,7 @@ Thumbs.db
 # The coder CLI writes session tokens and config to ~/.coderv2 by default.
 # If a maintainer runs `coder login` from the repo root, this dir could appear.
 .coderv2/
+
+# Python bytecode (vk-agent tests)
+__pycache__/
+*.pyc
