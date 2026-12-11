@@ -4,6 +4,7 @@
 
 import importlib.machinery
 import importlib.util
+import base64
 import io
 import json
 import os
@@ -45,6 +46,16 @@ for change in scenario.get("commits", []):
         f.write(change["text"])
     subprocess.run(["git", "add", change["file"]], check=True)
     subprocess.run(["git", "commit", "-q", "-m", change["message"]], check=True)
+if scenario.get("screenshots"):
+    import base64, re as _re
+    run_dir = _re.search(r"files are in (\S+?): read", sys.argv[2]).group(1)
+    for name, spec in scenario["screenshots"].items():
+        target = os.path.join(run_dir, "screenshots", name)
+        if spec == "symlink":
+            os.symlink("/etc/passwd", target)
+        else:
+            with open(target, "wb") as f:
+                f.write(base64.b64decode(spec))
 if scenario.get("background"):
     subprocess.Popen(["sleep", "600"], start_new_session=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
 if scenario.get("sleep"):
@@ -76,6 +87,7 @@ class World:
              "comment": "<p>An AI agent has picked this up (run prod-vk-12).</p>"
                         "<!-- vk-dispatcher v1 kind=claim ts=2026-12-09T10:05:00Z run=prod-vk-12 attempt=1 -->"},
         ]
+        self.uploaded = []
         self.attachments = [{"id": 31, "file": {"name": "../secret plan.pdf", "size": 5, "mime": "application/pdf"}}]
         self.prs = []
         self.writes = []
@@ -94,7 +106,10 @@ class World:
     def __call__(self, method, url, headers, body):
         parts = urllib.parse.urlsplit(url)
         path = parts.path
-        data = json.loads(body) if body else None
+        if body and headers.get("Content-Type", "").startswith("multipart/form-data"):
+            data = body
+        else:
+            data = json.loads(body) if body else None
         for (m, pattern), status in list(self.fail.items()):
             if m == method and re.search(pattern, path):
                 del self.fail[(m, pattern)]
@@ -118,6 +133,11 @@ class World:
             return self.js(self.task())
         if method == "GET" and path == f"/tasks/{CARD}/comments":
             return self.js(self.comments)
+        if method == "POST" and path == f"/tasks/{CARD}/attachments":
+            name = re.search(rb'filename="([^"]+)"', data).group(1).decode()
+            self.writes.append(("upload", name))
+            self.uploaded.append(data)
+            return self.js({"success": [{"id": 77}]})
         if method == "POST" and path == f"/tasks/{CARD}/comments":
             self.writes.append(("comment", data["comment"]))
             self.comments.append({"id": 100 + len(self.comments), "author": {"id": BOT_ID, "username": "bot-agent"},
@@ -519,6 +539,67 @@ class WrapperTest(unittest.TestCase):
             run.phase = phase
             run._on_signal(signal.SIGTERM, None)  # recorded, not raised
         self.assertEqual(run.signalled, "SIGTERM")
+
+    # --- warnings and screenshots -----------------------------------------------------------------------
+    PNG = base64.b64encode(b"\x89PNG\r\n\x1a\n" + b"x" * 20).decode()
+
+    def pr_result(self, **extra):
+        return ok_result({"outcome": "pr", "language": "de", "pr_title": "x", "summary": "y", **extra})
+
+    def test_warnings_are_prominent_in_comment_and_pr(self):
+        self.scenario(self.pr_result(warnings=["Gleichzeitiges Speichern kann Daten @bob <b>überschreiben</b>"]),
+                      commits=[{"file": "a.txt", "text": "a\n", "message": "a"}])
+        self.assertEqual(self.run_wrapper(), 0)
+        comment = self.comment()
+        self.assertIn("<blockquote><p><strong>\u26a0\ufe0f Achtung: Gleichzeitiges Speichern kann Daten (at)bob "
+                      "überschreiben</strong></p></blockquote>", comment)
+        self.assertLess(comment.index("Pull Request:"), comment.index("Achtung"))
+        body = self.world.prs[0]["body"]
+        self.assertIn("> [!CAUTION]\n> - Gleichzeitiges Speichern kann Daten (at)bob überschreiben", body)
+
+    def test_screenshots_are_attached_before_the_comment(self):
+        self.scenario(self.pr_result(screenshots=[{"file": "after.png", "caption": "Neue Felder"}]),
+                      commits=[{"file": "a.txt", "text": "a\n", "message": "a"}], screenshots={"after.png": self.PNG})
+        self.assertEqual(self.run_wrapper(), 0)
+        self.assertEqual(self.kinds(), ["pr_create", "upload", "comment", "unassign"])
+        name = [w[1] for w in self.world.writes if w[0] == "upload"][0]
+        self.assertRegex(name, rf"^vk-{CARD}-\d{{8}}-\d{{6}}-1\.png$")
+        self.assertIn(b"\x89PNG", self.world.uploaded[0])
+        self.assertIn(f"<li>Neue Felder ({name})</li>", self.comment())
+
+    def test_bad_screenshots_are_skipped(self):
+        shots = [{"file": "link.png", "caption": "a"}, {"file": "../x.png", "caption": "b"},
+                 {"file": "text.png", "caption": "c"}, {"file": "missing.png", "caption": "d"}]
+        self.scenario(self.pr_result(screenshots=shots), commits=[{"file": "a.txt", "text": "a\n", "message": "a"}],
+                      screenshots={"link.png": "symlink", "text.png": base64.b64encode(b"not a png").decode()})
+        self.assertEqual(self.run_wrapper(), 0)
+        self.assertNotIn("upload", self.kinds())
+        self.assertNotIn("Screenshots", self.comment())
+
+    def test_failed_upload_is_not_retried_and_the_run_continues(self):
+        self.world.fail[("POST", rf"^/api/v2/tasks/{CARD}/attachments$")] = 502
+        self.scenario(self.pr_result(screenshots=[{"file": "a.png", "caption": "x"}]),
+                      commits=[{"file": "a.txt", "text": "a\n", "message": "a"}], screenshots={"a.png": self.PNG})
+        self.assertEqual(self.run_wrapper(), 0)
+        self.assertEqual(self.kinds(), ["pr_create", "comment", "unassign"])
+        self.assertIn("outcome=pr", self.comment())
+
+    def test_gave_up_shows_warnings_but_takes_no_screenshots(self):
+        self.scenario(ok_result({"outcome": "gave_up", "language": "en", "reason": "too big", "warnings": ["w1"],
+                                 "screenshots": [{"file": "a.png", "caption": "x"}]}), screenshots={"a.png": self.PNG})
+        self.assertEqual(self.run_wrapper(), 0)
+        self.assertNotIn("upload", self.kinds())
+        self.assertIn("Warning: w1", self.comment())
+
+    def test_model_gets_playwright_paths_and_writable_folders(self):
+        self.scenario(ok_result({"outcome": "gave_up", "language": "en", "reason": "x"}))
+        self.run_wrapper()
+        seen = json.loads((self.model_home / "seen.json").read_text())
+        self.assertIn("PLAYWRIGHT_BROWSERS_PATH", seen["env"])
+        self.assertIn("NODE_PATH", seen["env"])
+        run_dir = self.home / f"vk-run-{CARD}"
+        for name in ("work", "screenshots"):
+            self.assertEqual(oct((run_dir / name).stat().st_mode & 0o7777), "0o2770")
 
     # --- start and input ------------------------------------------------------------------------------
     def test_card_not_in_progress_means_no_write(self):

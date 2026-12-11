@@ -59,6 +59,11 @@ MODEL_GRACE_SECONDS = 30
 MAX_MODEL_SECONDS = 24 * 3600  # a sanity cap; the real limit comes from VK_DEADLINE
 MAX_BUNDLE_BYTES = 512 * 1024 * 1024  # the model's commits of one run; more is refused
 MAX_RESULT_BYTES = 16 * 1024 * 1024  # the model's JSON result; more is refused unread
+SCREENSHOT_MAX_COUNT = 3
+SCREENSHOT_MAX_BYTES = 5 * 1024 * 1024
+SCREENSHOT_NAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9_-]{0,40}\.png")
+PNG_MAGIC = b"\x89PNG\r\n\x1a\n"
+WARNINGS_MAX = 3
 
 OUTCOME_SCHEMA = {
     "type": "object",
@@ -72,6 +77,12 @@ OUTCOME_SCHEMA = {
         "summary": {"type": "string"},
         "questions": {"type": "array", "items": {"type": "string"}},
         "reason": {"type": "string"},
+        # Things the reviewer must not miss (risks, side effects, untested parts); shown prominently.
+        "warnings": {"type": "array", "items": {"type": "string"}},
+        # PNG files the model saved in the run directory's screenshots folder; attached to the card.
+        "screenshots": {"type": "array", "items": {
+            "type": "object", "additionalProperties": False, "required": ["file", "caption"],
+            "properties": {"file": {"type": "string"}, "caption": {"type": "string"}}}},
     },
 }
 
@@ -178,13 +189,21 @@ class Api:
         query = "?" + urllib.parse.urlencode(params, doseq=True) if params else ""
         return f"{self.base}{path}{query}"
 
-    def call(self, method, path, *, params=None, body=None, tries=TRIES, raw=False):
+    def call(self, method, path, *, params=None, body=None, tries=TRIES, raw=False, files=None):
         url = self.url(path, params)
         headers = dict(self.headers)
         data = None
         if body is not None:
             data = json.dumps(body).encode()
             headers["Content-Type"] = "application/json"
+        if files is not None:  # [(field, filename, content_type, bytes)] as multipart/form-data
+            boundary = "vk-agent-" + base64.b32encode(os.urandom(15)).decode().lower()
+            chunks = []
+            for name, filename, ctype, content in files:
+                chunks.append(f'--{boundary}\r\nContent-Disposition: form-data; name="{name}"; '
+                              f'filename="{filename}"\r\nContent-Type: {ctype}\r\n\r\n'.encode() + content + b"\r\n")
+            data = b"".join(chunks) + f"--{boundary}--\r\n".encode()
+            headers["Content-Type"] = f"multipart/form-data; boundary={boundary}"
         last = None
         for attempt in range(1, tries + 1):
             svc = self.service
@@ -252,6 +271,11 @@ class Vikunja:
 
     def download(self, task_id, attachment_id):
         return self.api.call("GET", f"/tasks/{task_id}/attachments/{attachment_id}", raw=True)
+
+    def upload(self, task_id, filename, content):
+        # One try: an unclear answer is not retried, so an attachment is never uploaded twice.
+        return self.api.call("POST", f"/tasks/{task_id}/attachments",
+                             files=[("files", filename, "image/png", content)], tries=1)
 
     def add_comment(self, task_id, comment_html):
         # Raw HTML and no format=markdown: Markdown rendering would replace the hidden marker.
@@ -429,6 +453,8 @@ FRAMES = {
         "failed": "The AI agent run ended without a result (run {run}).",
         "branch": "The work so far is on the branch {branch}.",
         "next": "A person will look at this. To try again, add details and move the card back to Accepted.",
+        "warning": "Warning:",
+        "screenshots": "Screenshots, attached to this card:",
     },
     "de": {
         "pr": "Pull Request:",
@@ -442,6 +468,8 @@ FRAMES = {
         "branch": "Der bisherige Stand liegt im Branch {branch}.",
         "next": ("Eine Person sieht sich das an. Für einen neuen Versuch ergänzen Sie Details und schieben die Karte "
                  "zurück nach Accepted."),
+        "warning": "Achtung:",
+        "screenshots": "Screenshots, an dieser Karte angehängt:",
     },
 }
 
@@ -451,8 +479,24 @@ def p(text_html):
 
 
 def comment_body(kind, lang, *, run, branch, branch_pushed, pr_url=None, preview=None, summary=None,
-                 questions=None, reason=None):
-    """The HTML of the wrapper's one comment, without the marker. Model strings must already be clean()ed."""
+                 questions=None, reason=None, warnings=None, screenshots=None):
+    """The HTML of the wrapper's one comment, without the marker. Model strings must already be clean()ed.
+
+    Vikunja's editor keeps no colours, so a warning is made visible by what it does keep: a quote block, bold
+    text and a warning sign.
+    """
+    def warn(f):
+        if not warnings:
+            return []
+        inner = "".join(p(f"<strong>\u26a0\ufe0f {html.escape(f['warning'])} {as_html(w)}</strong>") for w in warnings)
+        return [f"<blockquote>{inner}</blockquote>"]
+
+    def shots(f):
+        if not screenshots:
+            return []
+        items = "".join(f"<li>{as_html(caption)} ({html.escape(name)})</li>" for name, caption in screenshots)
+        return [p(html.escape(f["screenshots"])), f"<ul>{items}</ul>"]
+
     def build(language):
         f = FRAMES[language]
         parts = []
@@ -460,14 +504,17 @@ def comment_body(kind, lang, *, run, branch, branch_pushed, pr_url=None, preview
             parts.append(p(f"{html.escape(f['pr'])} {link(pr_url)}"))
             if preview:
                 parts.append(p(html.escape(f["preview"]).replace("{link}", link(preview))))
+            parts += warn(f)
             if summary:
                 parts.append(p(as_html(summary)))
-            return parts
+            return parts + shots(f)
         if kind == "questions":
             items = "".join(f"<li>{as_html(q)}</li>" for q in questions)
-            return [p(html.escape(f["questions_intro"])), f"<ol>{items}</ol>", p(html.escape(f["questions_outro"]))]
+            return [p(html.escape(f["questions_intro"])), f"<ol>{items}</ol>"] + warn(f) + shots(f) + \
+                [p(html.escape(f["questions_outro"]))]
         if kind == "gave_up":
             parts.append(p(f"{html.escape(f['gave_up'])} {as_html(reason)}"))
+            parts += warn(f)
         else:
             parts.append(p(html.escape(f["failed"].format(run=run))))
         if branch_pushed:
@@ -480,13 +527,15 @@ def comment_body(kind, lang, *, run, branch, branch_pushed, pr_url=None, preview
     return "".join(build(lang))
 
 
-def pr_body(text, *, card, card_url, instance, run):
+def pr_body(text, *, card, card_url, instance, run, warnings=None):
     body = strip_markup(str(text or ""))
     body = "\n".join(line for line in body.splitlines() if "vk-card" not in line)
     body = no_mentions(body).strip()
     if len(body) > 20000:
         body = body[:19999].rstrip() + "…"
     head = f"From Vikunja card [#{card}]({card_url})"
+    if warnings:  # GitHub renders this alert in red; the texts are clean()ed one-liners
+        head += "\n\n> [!CAUTION]\n" + "\n".join(f"> - {w}" for w in warnings)
     tail = f"<!-- vk-card v1 card={card} instance={instance} run={run} -->"
     return f"{head}\n\n{body}\n\n{tail}" if body else f"{head}\n\n{tail}"
 
@@ -770,6 +819,11 @@ class Run:
         os.chown(run_dir, -1, self.runner.group_id())
         os.chmod(run_dir, 0o2750)
         self.run_dir = run_dir
+        # The model may write here (group vkwork, setgid): check scripts in work/, PNG files in screenshots/.
+        for name in ("work", "screenshots"):
+            (run_dir / name).mkdir(mode=0o770)
+            os.chown(run_dir / name, -1, self.runner.group_id())
+            os.chmod(run_dir / name, 0o2770)
         card = self.card_data
 
         labels = ", ".join(str(label.get("title", "")) for label in card.get("labels") or []) or "none"
@@ -1009,7 +1063,9 @@ class Run:
         oauth = self.environ.get("VK_CLAUDE_CODE_OAUTH_TOKEN", "")
         api_key = self.environ.get("ANTHROPIC_API_KEY", "")
         env = {"PATH": SAFE_PATH, "HOME": self.runner.model_home, "LANG": self.environ.get("LANG", "C.UTF-8"),
-               "VK_CARD": str(self.card), "VK_RUN": self.run_id, "DISABLE_AUTOUPDATER": "1"}
+               "VK_CARD": str(self.card), "VK_RUN": self.run_id, "DISABLE_AUTOUPDATER": "1",
+               # Playwright for UI checks: the global package and the browsers baked into the image.
+               "NODE_PATH": "/usr/lib/node_modules", "PLAYWRIGHT_BROWSERS_PATH": "/ms-playwright"}
         argv = [self.settings.claude, "-p", PROMPT.format(run_dir=self.run_dir, card=self.card)]
         if oauth:
             env["CLAUDE_CODE_OAUTH_TOKEN"] = oauth
@@ -1097,23 +1153,30 @@ class Run:
             value = out.get(key)
             return value if isinstance(value, str) and value.strip() else None
 
+        def extras():
+            # Optional fields: malformed entries are dropped, never a reason to fail the run.
+            warnings = [w for w in out.get("warnings") or [] if isinstance(w, str) and w.strip()][:WARNINGS_MAX]
+            shots = [s for s in out.get("screenshots") or [] if isinstance(s, dict) and isinstance(s.get("file"), str)
+                     and isinstance(s.get("caption"), str)][:SCREENSHOT_MAX_COUNT]
+            return {"warnings": warnings, "screenshots": shots}
+
         if kind == "pr":
             if not (text("pr_title") and text("summary")):
                 raise Failed("pr without pr_title or summary")
             if commits < 1:
                 raise Failed("pr without a commit ahead of the default branch")
             return {"outcome": "pr", "language": lang, "pr_title": out["pr_title"], "pr_body": out.get("pr_body") or "",
-                    "summary": out["summary"]}
+                    "summary": out["summary"], **extras()}
         if kind == "questions":
             questions = out.get("questions")
             if not isinstance(questions, list) or not 1 <= len(questions) <= 5 or \
                     not all(isinstance(q, str) and q.strip() for q in questions):
                 raise Failed("questions must be 1 to 5 non-empty strings")
-            return {"outcome": "questions", "language": lang, "questions": questions}
+            return {"outcome": "questions", "language": lang, "questions": questions, **extras()}
         if kind == "gave_up":
             if not text("reason"):
                 raise Failed("gave_up without a reason")
-            return {"outcome": "gave_up", "language": lang, "reason": out["reason"]}
+            return {"outcome": "gave_up", "language": lang, "reason": out["reason"], "warnings": extras()["warnings"]}
         raise Failed("unknown outcome")
 
     # -- write-back ---------------------------------------------------------------------------------------
@@ -1165,7 +1228,8 @@ class Run:
         pr_url = None
         if kind == "pr":
             body = pr_body(outcome.get("pr_body"), card=self.card, card_url=f"{self.vk_url}tasks/{self.card}",
-                           instance=instance, run=self.run_id)
+                           instance=instance, run=self.run_id,
+                           warnings=[clean(w, 300, one_line=True) for w in outcome.get("warnings") or []])
             try:
                 if existing is not None:
                     self.gh.update_body(self.repo, existing["number"], body)
@@ -1190,8 +1254,11 @@ class Run:
         if kind == "pr" and self.preview:
             candidate = self.preview.replace("{pr}", str(self.pr_number)).replace("{card}", str(self.card))
             preview = candidate if https_url(candidate) else None
+        warnings = [clean(w, 300, one_line=True) for w in outcome.get("warnings") or []] if kind != "failed" else []
+        shots = self.upload_screenshots(outcome.get("screenshots") or []) if kind in ("pr", "questions") else []
         content = comment_body(
             kind, lang, run=self.run_id, branch=self.branch, branch_pushed=pushed, pr_url=pr_url, preview=preview,
+            warnings=warnings, screenshots=shots,
             summary=clean(outcome.get("summary"), 800, max_lines=5) if kind == "pr" else None,
             questions=[clean(q, 300) for q in outcome.get("questions", [])] if kind == "questions" else None,
             reason=clean(outcome.get("reason"), 600) if kind == "gave_up" else None,
@@ -1215,6 +1282,45 @@ class Run:
             return 1
         self.log(f"done outcome={kind}")
         return 0
+
+    def read_screenshot(self, name):
+        """The bytes of one PNG the model saved, or None: a plain name, a regular file, PNG, within the cap."""
+        if not SCREENSHOT_NAME.fullmatch(name):
+            return None
+        try:
+            fd = os.open(self.run_dir / "screenshots" / name, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+        except OSError:
+            return None
+        try:
+            info = os.fstat(fd)
+            if not stat.S_ISREG(info.st_mode) or not 0 < info.st_size <= SCREENSHOT_MAX_BYTES:
+                return None
+            data = os.read(fd, SCREENSHOT_MAX_BYTES + 1)
+        finally:
+            os.close(fd)
+        return data if len(data) <= SCREENSHOT_MAX_BYTES and data.startswith(PNG_MAGIC) else None
+
+    def upload_screenshots(self, wanted):
+        """Attach the model's screenshots to the card; returns [(attachment name, clean caption)] of the uploaded."""
+        done = []
+        stamp_ = self.clock().strftime("%Y%m%d-%H%M%S")
+        for index, shot in enumerate(wanted[:SCREENSHOT_MAX_COUNT], 1):
+            data = self.read_screenshot(shot["file"])
+            if data is None:
+                self.log(f"screenshot {index} skipped: not a readable PNG within the limits")
+                continue
+            name = f"vk-{self.card}-{stamp_}-{index}.png"
+            try:
+                self.vk.upload(self.card, name, data)
+            except Unauthorized:
+                raise
+            except ApiError as exc:
+                self.log(f"screenshot {index} upload failed: {exc}")
+                continue
+            done.append((name, clean(shot["caption"], 200, one_line=True)))
+        if wanted:
+            self.log(f"screenshots attached={len(done)} of {len(wanted)}")
+        return done
 
     def post_comment(self, content, run_key, ts_key):
         for attempt in range(1, TRIES + 1):

@@ -30,6 +30,18 @@ ENV DISABLE_AUTOUPDATER=1
 RUN npm install -g "@anthropic-ai/claude-code@${CLAUDE_CODE_VERSION}" \
  && claude --version | grep -F "${CLAUDE_CODE_VERSION}"
 
+# ── Playwright for the model's UI checks (pinned) ────────────────────────────
+# The base image has chromium and its system libraries in /ms-playwright (PLAYWRIGHT_BROWSERS_PATH), but no
+# playwright package. Install one pinned version globally, so a check script in the run directory can
+# require('playwright') (the wrapper passes NODE_PATH and PLAYWRIGHT_BROWSERS_PATH to the model), and fetch the
+# chromium build that this version expects into the same world-readable folder.
+ARG PLAYWRIGHT_VERSION=1.66.0
+RUN npm install -g "playwright@${PLAYWRIGHT_VERSION}" \
+ && PLAYWRIGHT_BROWSERS_PATH=/ms-playwright playwright install chromium \
+ && chmod -R o+rX /ms-playwright \
+ && NODE_PATH=/usr/lib/node_modules PLAYWRIGHT_BROWSERS_PATH=/ms-playwright node -e \
+    "require('playwright').chromium.launch().then(b => b.version()).then(v => { console.log('chromium', v); process.exit(0) })"
+
 # ── acl (setfacl, for the shared run and checkout directories) ───────────────
 RUN apt-get update \
  && apt-get install -y --no-install-recommends acl \
@@ -55,13 +67,16 @@ RUN install -d -o root -g root -m 0755 /etc/vk-agent
 # vk_agent.py becomes /usr/local/bin/vk-agent (AGENT_CMD of the dispatcher). Root-owned, so neither user
 # can change the wrapper or the rules. Optional tuning goes to /etc/vk-agent/config.json (model, max_turns,
 # max_budget_usd, build_tools).
+# The model's commits carry the GitHub bot account as author (its noreply address), so GitHub shows the bot.
+ARG GIT_AUTHOR_NAME=skillspilot-agent
+ARG GIT_AUTHOR_EMAIL=367833251+skillspilot-agent@users.noreply.github.com
 COPY vk_agent.py /usr/local/bin/vk-agent
 COPY instructions.md /etc/vk-agent/instructions.md
 RUN set -eux; \
     chown root:root /usr/local/bin/vk-agent /etc/vk-agent/instructions.md; \
     chmod 0755 /usr/local/bin/vk-agent; \
     chmod 0644 /etc/vk-agent/instructions.md; \
-    printf '[user]\n\tname = vk-agent\n\temail = vk-agent@localhost\n' > /home/vk-model/.gitconfig; \
+    printf '[user]\n\tname = %s\n\temail = %s\n' "$GIT_AUTHOR_NAME" "$GIT_AUTHOR_EMAIL" > /home/vk-model/.gitconfig; \
     chown vk-model:vk-model /home/vk-model/.gitconfig; \
     python3 -I -m py_compile /usr/local/bin/vk-agent
 

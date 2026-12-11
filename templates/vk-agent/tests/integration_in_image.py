@@ -75,14 +75,15 @@ print(log.getvalue())
 
 check("wrapper exit 0", code == 0)
 check("write order pr_create, comment, unassign", [w[0] for w in world.writes] == ["pr_create", "comment", "unassign"])
-remote = sh("git", "-C", str(origin), "log", "--format=%s %an", "refs/heads/vk/12").stdout.split("\n")[0]
-check("commit pushed, authored by vk-agent", remote == "Say hello vk-agent")
+remote = sh("git", "-C", str(origin), "log", "--format=%s|%an|%ae", "refs/heads/vk/12").stdout.split("\n")[0]
+author = as_model_shell("git config --global user.name; git config --global user.email").stdout.split()
+check("commit pushed, authored by the configured bot", author and remote == f"Say hello|{author[0]}|{author[1]}")
 
 seen = json.loads(as_model_shell("cat /home/vk-model/seen.json").stdout or "{}")
 check("model ran as vk-model in the checkout", seen.get("cwd") == "/home/coder/vk-repo-12")
 check("model env holds no wrapper secret", seen.get("secrets_in_env") == [])
 check("model env is the allow-list", set(seen.get("env", [])) <= {
-    "PATH", "HOME", "LANG", "VK_CARD", "VK_RUN", "DISABLE_AUTOUPDATER", "CLAUDE_CODE_OAUTH_TOKEN",
+    "PATH", "HOME", "LANG", "VK_CARD", "VK_RUN", "DISABLE_AUTOUPDATER", "CLAUDE_CODE_OAUTH_TOKEN", "NODE_PATH", "PLAYWRIGHT_BROWSERS_PATH",
     "PWD", "SHLVL", "_", "SUDO_COMMAND", "SUDO_USER", "SUDO_UID", "SUDO_GID", "SUDO_HOME", "LOGNAME", "USER",
     "SHELL", "MAIL", "TERM", "COLUMNS", "LINES"})
 check("checkout owned by vk-model", sh("stat", "-c", "%U", "/home/coder/vk-repo-12").stdout.strip() == "vk-model")
