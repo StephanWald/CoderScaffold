@@ -19,13 +19,12 @@ ROOT="$(cd "${SCRIPT_DIR}/.." && pwd)"
 
 JDK="${JDK:-oracle-25}"
 MAVEN_VERSION="${MAVEN_VERSION:-3.9.16}"
-# Oracle JDK pinned to 25.0.5: the emergency patch 25.0.5.1 has a four-part version string that webforJ's
-# licence check (com.basis.license.i, webforJ 25.12) cannot parse, so webforJ apps do not start on it
-# (NumberFormatException "5.1"; reported to the webforJ team on 2026-12-11). Unpin once that is fixed.
-# Checksums from https://download.oracle.com/java/25/archive/jdk-25.0.5_linux-<arch>_bin.tar.gz.sha256
-ORACLE_JDK_VERSION="${ORACLE_JDK_VERSION:-25.0.5}"
-ORACLE_JDK_SHA256_X64="${ORACLE_JDK_SHA256_X64:-8748e3837bbceabfa17548564b6d814d123bd820e947e30dff885202b6f24f2c}"
-ORACLE_JDK_SHA256_AARCH64="${ORACLE_JDK_SHA256_AARCH64:-0d126084623e708431eea9aeed09063d830907bdb335b2f1ee563d1523243cfe}"
+# Oracle JDK: "latest" of the major by default. To pin a release (25.0.5 was pinned on 2026-12-11 while the app's
+# webforJ 25.12 could not parse the four-part version of 25.0.5.1; webforJ 26.02 fixed it), set ORACLE_JDK_VERSION
+# and both checksums from https://download.oracle.com/java/<major>/archive/jdk-<version>_linux-<arch>_bin.tar.gz.sha256
+ORACLE_JDK_VERSION="${ORACLE_JDK_VERSION:-}"
+ORACLE_JDK_SHA256_X64="${ORACLE_JDK_SHA256_X64:-}"
+ORACLE_JDK_SHA256_AARCH64="${ORACLE_JDK_SHA256_AARCH64:-}"
 BASE_IMAGE="${BASE_IMAGE:-codercom/enterprise-base:ubuntu@sha256:afbd1a878774663511c036ce43fbd85200ab4d14ad2bb42dc3beb1219b058ce7}"
 TAG="${TAG:-$(date -u +%Y%m%d%H%M)}"
 
