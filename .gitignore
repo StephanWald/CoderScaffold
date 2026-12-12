@@ -56,6 +56,6 @@ Thumbs.db
 # If a maintainer runs `coder login` from the repo root, this dir could appear.
 .coderv2/
 
-# Python bytecode (vk-agent tests)
+# Python bytecode
 __pycache__/
 *.pyc
