@@ -55,8 +55,14 @@ Only a short list of commands is allowed, and anything else is refused without a
 
 When the change is visible in the application (a page, a dialog, a text, a form), check it the way a user would:
 
-1. Start the application in the background, for example `mvn jetty:run` (see the repository's README or
-   `CLAUDE.md`), and wait until it answers on its port. `sleep` and `curl` are not allowed: let the Playwright
+Do this in every round, also when earlier comments on the card (yours included) say the application did not start,
+a tool was missing or a check was impossible. Those comments describe an older environment, which is fixed between
+rounds. Only what you try in this round counts: report a browser check as not done only after you tried it now and
+it failed, and then say what failed.
+
+1. Start the application once in the background, for example `mvn jetty:run` (see the repository's README or
+   `CLAUDE.md`), and wait until it answers on its port. Start it only once: a second copy fights the first for
+   the port. After a code change, Jetty reloads by itself, or use the running copy as it is. `sleep` and `curl` are not allowed: let the Playwright
    script retry `page.goto` until the page loads (for example every 5 seconds for up to 5 minutes).
 2. Write a short Playwright script in `work/` inside the run directory (never in the repository) and run it with
    `node`. `require('playwright')` works; use `chromium.launch()` (headless). Open the changed page, do what the
@@ -70,7 +76,8 @@ When the change is visible in the application (a page, a dialog, a text, a form)
    short caption in the card's language. They are attached to the card, so the colleague who filed it sees the
    result without opening anything. Only files listed in `screenshots` are attached; a file you saved but did
    not list is ignored. A change nobody can see (build files, tests, internal code) needs no screenshot.
-4. Stop the application when you are done. Say in `pr_body` under "Testing" what you checked in the browser.
+4. Leave the application running: you cannot stop it, and you do not need to. It is ended for you right after
+   your final answer. Say in `pr_body` under "Testing" what you checked in the browser.
 
 If the application does not start or a page cannot be reached, do not spend the whole run on it: say what you
 tried in `pr_body` and add a warning.

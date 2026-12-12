@@ -13,6 +13,7 @@ import os
 import subprocess
 import sys
 import tempfile
+import time
 from pathlib import Path
 
 sys.path.insert(0, "/t")
@@ -99,6 +100,26 @@ check("no token in log or writes", not any(s in logs for s in (t.GITHUB_TOKEN, t
 check("vk-agent installed root 0755", sh("stat", "-c", "%a %U", "/usr/local/bin/vk-agent").stdout.strip() == "755 root")
 check("instructions root-owned, read-only", sh("stat", "-c", "%a %U", "/etc/vk-agent/instructions.md").stdout.strip()
       == "644 root")
+
+# Leftover background tasks after the final answer: the real Runner ends every vk-model process but claude.
+helper_dir = tempfile.mkdtemp()
+fake = os.path.join(helper_dir, "claude")  # a process named exactly "claude" that has a child, like Claude Code
+with open(fake, "w") as handle:
+    handle.write("#!/bin/sh\nsleep 600 &\nwait\n")
+os.chmod(fake, 0o755)
+os.chmod(helper_dir, 0o755)
+proc = subprocess.Popen(["sudo", "-n", "-u", "vk-model", fake])
+for _ in range(50):
+    if sh("pgrep", "-u", "vk-model", "-x", "sleep").returncode == 0 and sh("pgrep", "-u", "vk-model", "-x", "claude").returncode == 0:
+        break
+    time.sleep(0.1)
+stopped = t.vk.Runner().stop_model_helpers()
+try:
+    code = proc.wait(timeout=20)  # its child is gone, so `wait` returns and the "claude" exits by itself
+except subprocess.TimeoutExpired:
+    code = None
+check("leftover task stopped, claude itself left to exit", stopped >= 1 and code is not None)
+sh("pkill", "-KILL", "-u", "vk-model")
 
 print("ALL PASS" if not failures else f"{len(failures)} FAILED")
 sys.exit(1 if failures else 0)

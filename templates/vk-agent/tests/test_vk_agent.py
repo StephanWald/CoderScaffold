@@ -10,10 +10,13 @@ import json
 import os
 import re
 import shutil
+import signal
 import subprocess
 import sys
 import tempfile
+import time
 import unittest
+from unittest import mock
 import urllib.parse
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
@@ -63,6 +66,23 @@ if scenario.get("sleep"):
     time.sleep(scenario["sleep"])
 if scenario.get("switch_branch"):
     subprocess.run(["git", "checkout", "-q", "-b", "elsewhere"], check=True)
+if scenario.get("stream"):
+    # stream-json as the real claude writes it; with "wait_helper" it then waits for a background task, as claude
+    # does for `mvn jetty:run`, and prints the result only once that task has ended.
+    def event(obj):
+        print(json.dumps(obj), flush=True)
+    event({"type": "system", "subtype": "init"})
+    event({"type": "assistant", "message": {"content": [{"type": "text", "text": scenario.get("text", "Done.")}]}})
+    if not scenario.get("no_answer"):
+        event({"type": "assistant", "message": {"content": [
+            {"type": "tool_use", "name": "StructuredOutput", "input": scenario["result"].get("structured_output")}]}})
+    if scenario.get("wait_helper"):
+        helper = subprocess.Popen(["sleep", "600"])
+        with open(os.path.join(home, "helper.pid"), "w") as f:
+            f.write(str(helper.pid))
+        helper.wait()
+    event(scenario["result"])
+    sys.exit(scenario.get("exit", 0))
 print(json.dumps(scenario["result"]))
 if scenario.get("pad"):
     print("x" * scenario["pad"])
@@ -212,6 +232,18 @@ class TestRunner(vk.Runner):
     def kill_model_processes(self, attempts=10):
         return True
 
+    def stop_model_helpers(self):
+        """Kill the fake's background task, the way the real one ends everything of vk-model but claude."""
+        self.helper_stops = getattr(self, "helper_stops", 0) + 1
+        pid_file = os.path.join(self.model_home, "helper.pid")
+        try:
+            with open(pid_file) as f:
+                os.kill(int(f.read()), signal.SIGKILL)
+        except (OSError, ValueError):
+            return 0
+        os.unlink(pid_file)
+        return 1
+
     def group_id(self):
         return -1
 
@@ -268,9 +300,16 @@ class WrapperTest(unittest.TestCase):
         line = stdin if stdin is not None else json.dumps(
             {"v": 1, "vikunja_token": VIKUNJA_TOKEN, "github_token": GITHUB_TOKEN}) + "\n"
         self.log = io.StringIO()
+        self.runner = TestRunner(self.model_home)
         run = vk.Run(self.environ(**env_changes), io.StringIO(line), settings=self.settings,
-                     runner=TestRunner(self.model_home), transport=self.world, sleep=lambda s: None, out=self.log)
+                     runner=self.runner, transport=self.world, sleep=lambda s: None, out=self.log)
         return run.main()
+
+    def log_text(self):
+        return self.log.getvalue()
+
+    def seen(self):
+        return json.loads((self.model_home / "seen.json").read_text())
 
     def kinds(self):
         return [w[0] for w in self.world.writes]
@@ -291,6 +330,89 @@ class WrapperTest(unittest.TestCase):
             self.assertNotIn(secret, text)
 
     # --- outcomes ------------------------------------------------------------------------------------
+    # --- the model's live output and its leftover background tasks ---------------------------------------
+    def test_a_background_task_after_the_final_answer_is_ended_and_the_run_finishes(self):
+        result = ok_result({"outcome": "pr", "language": "en", "pr_title": "Say hello", "summary": "Hello.",
+                            "pr_body": "Changed README."})
+        self.scenario(result, commits=[{"file": "README.md", "text": "hello\n", "message": "Say hello"}],
+                      stream=True, wait_helper=True)
+        with mock.patch.object(vk, "ANSWER_GRACE_SECONDS", 0.3), mock.patch.object(vk, "WATCH_SECONDS", 0.1):
+            started = time.monotonic()
+            self.assertEqual(self.run_wrapper(), 0)
+        self.assertLess(time.monotonic() - started, 30)
+        self.assertGreaterEqual(self.runner.helper_stops, 1)
+        self.assertEqual(self.kinds(), ["pr_create", "comment", "unassign"])
+        self.assertIn("stopped 1 leftover model processes", self.log_text())
+
+    def test_stream_output_without_leftovers_is_read_from_the_result_event(self):
+        self.scenario(ok_result({"outcome": "gave_up", "language": "en", "reason": "No."}), stream=True)
+        self.assertEqual(self.run_wrapper(), 0)
+        self.assertEqual(self.kinds(), ["comment", "unassign"])
+        self.assertEqual(getattr(self.runner, "helper_stops", 0), 0)
+
+    def test_without_a_final_answer_nothing_is_ended_early(self):
+        # the model only mentions the tool in text and never calls it: the wrapper waits (here until the time limit)
+        self.scenario(ok_result({"outcome": "gave_up", "language": "en", "reason": "No."}), stream=True,
+                      no_answer=True, wait_helper=True, text='I will call "StructuredOutput" later.')
+        with mock.patch.object(vk, "ANSWER_GRACE_SECONDS", 0.2), mock.patch.object(vk, "WATCH_SECONDS", 0.1), \
+                mock.patch.object(vk, "MAX_MODEL_SECONDS", 2):
+            self.run_wrapper()
+        self.assertEqual(getattr(self.runner, "helper_stops", 0), 0)
+        self.assertIn("model time limit reached", self.log_text())
+        self.runner.stop_model_helpers()  # the fake's helper is left to the test to end
+
+    def test_the_model_runs_with_stream_json(self):
+        self.scenario(ok_result({"outcome": "gave_up", "language": "en", "reason": "No."}), stream=True)
+        self.run_wrapper()
+        argv = self.seen()["argv"]
+        self.assertEqual(argv[argv.index("--output-format") + 1], "stream-json")
+        self.assertIn("--verbose", argv)
+
+    def with_review_column(self):
+        self.world.buckets.insert(4, {"id": 107, "title": "Ready for review"})
+
+    def pr_scenario(self):
+        self.scenario(ok_result({"outcome": "pr", "language": "en", "pr_title": "Say hello",
+                                 "summary": "Hello.", "pr_body": "Changed README."}),
+                      commits=[{"file": "README.md", "text": "hello\n", "message": "Say hello"}])
+
+    def test_pr_moves_the_card_to_ready_for_review_after_the_comment(self):
+        self.with_review_column()
+        self.pr_scenario()
+        self.assertEqual(self.run_wrapper(), 0)
+        self.assertEqual(self.world.writes[-2:], [("move", "Ready for review"), ("unassign", BOT_ID)])
+        self.assertEqual(self.kinds(), ["pr_create", "comment", "move", "unassign"])
+        self.assertEqual(self.world.column, "Ready for review")
+
+    def test_pr_on_a_board_without_the_column_stays_in_progress(self):
+        self.pr_scenario()
+        self.assertEqual(self.run_wrapper(), 0)
+        self.assertEqual(self.kinds(), ["pr_create", "comment", "unassign"])
+        self.assertEqual(self.world.column, "In progress")
+
+    def test_pr_whose_move_does_not_stick_still_unassigns(self):
+        self.with_review_column()
+        self.world.move_sticks = False
+        self.pr_scenario()
+        self.assertEqual(self.run_wrapper(), 0)
+        self.assertEqual(self.kinds(), ["pr_create", "comment", "move", "unassign"])
+        self.assertEqual(self.world.column, "In progress")
+
+    def test_pr_whose_move_fails_still_unassigns(self):
+        self.with_review_column()
+        self.world.fail[("PUT", r"/buckets/107/tasks")] = 403
+        self.pr_scenario()
+        self.assertEqual(self.run_wrapper(), 0)
+        self.assertEqual(self.kinds()[-1], "unassign")
+        self.assertEqual(self.world.column, "In progress")
+
+    def test_questions_never_go_to_ready_for_review(self):
+        self.with_review_column()
+        self.scenario(ok_result({"outcome": "questions", "language": "en", "questions": ["Which page?"]}))
+        self.assertEqual(self.run_wrapper(), 0)
+        self.assertEqual(self.world.column, "Needs clarification")
+        self.assertNotIn(("move", "Ready for review"), self.world.writes)
+
     def test_pr_pushes_opens_draft_comments_and_unassigns_in_order(self):
         self.scenario(ok_result({"outcome": "pr", "language": "en", "pr_title": "Say hello <b>now</b>",
                                  "summary": "The greeting now says hello. Ask @bob.",

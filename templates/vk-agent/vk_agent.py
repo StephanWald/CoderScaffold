@@ -43,6 +43,7 @@ CONTRACT_VERSION = 1
 BOT_USERNAME = "bot-agent"
 IN_PROGRESS = "In progress"
 NEEDS_CLARIFICATION = "Needs clarification"
+READY_FOR_REVIEW = "Ready for review"  # where a card with a pull request waits for a person; optional on a board
 SAFE_PATH = "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"
 SAFE_VALUE = re.compile(r"[A-Za-z0-9:._+-]+")
 RUN_ID = re.compile(r"(?:[a-z0-9]{1,12}-)?vk-[0-9]+")
@@ -59,6 +60,8 @@ MODEL_GRACE_SECONDS = 30
 MAX_MODEL_SECONDS = 24 * 3600  # a sanity cap; the real limit comes from VK_DEADLINE
 MAX_BUNDLE_BYTES = 512 * 1024 * 1024  # the model's commits of one run; more is refused
 MAX_RESULT_BYTES = 16 * 1024 * 1024  # the model's JSON result; more is refused unread
+WATCH_SECONDS = 5  # how often the wrapper looks at the model's live output while it runs
+ANSWER_GRACE_SECONDS = 20  # after the final answer, claude may still wait for background tasks; then they are ended
 SCREENSHOT_MAX_COUNT = 3
 SCREENSHOT_MAX_BYTES = 5 * 1024 * 1024
 SCREENSHOT_NAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9_-]{0,40}\.png")
@@ -596,6 +599,15 @@ class Runner:
             time.sleep(0.2)
         return False
 
+    def stop_model_helpers(self):
+        """SIGKILL every process of the model user except claude itself (its background tasks such as a dev server);
+        claude then sees them end and exits. Returns how many were signalled."""
+        keep = set(self.sudo(["pgrep", "-u", self.model_user, "-x", "claude"]).stdout.split())
+        pids = [pid for pid in self.sudo(["pgrep", "-u", self.model_user]).stdout.split() if pid.isdigit() and pid not in keep]
+        if pids:
+            self.sudo(["kill", "-KILL", *pids])
+        return len(pids)
+
     def group_id(self):
         try:
             return grp.getgrnam(self.shared_group).gr_gid
@@ -1075,7 +1087,7 @@ class Run:
         else:
             raise Failed("no Claude credential in the workspace")
         argv += [
-            "--output-format", "json",
+            "--output-format", "stream-json", "--verbose",  # events as they happen: the wrapper sees the final answer
             "--json-schema", json.dumps(OUTCOME_SCHEMA, separators=(",", ":")),
             "--append-system-prompt-file", self.settings.instructions,
             "--permission-mode", "dontAsk",
@@ -1103,11 +1115,7 @@ class Run:
             self.model_ran = True
             self.model_proc = subprocess.Popen(self.runner.as_model(argv, sorted(env)), env=env, cwd=self.checkout,
                                                stdin=subprocess.DEVNULL, stdout=stdout, stderr=stderr)
-            try:
-                code = self.model_proc.wait(timeout=seconds)
-            except subprocess.TimeoutExpired as exc:
-                self.log("model time limit reached")
-                raise Failed("model time limit") from exc
+            code = self.wait_for_model(out_path, seconds)
         self.model_proc = None
         self.log(f"model exit={code}")
         if os.path.getsize(out_path) > MAX_RESULT_BYTES:
@@ -1115,10 +1123,30 @@ class Run:
         text = out_path.read_text(errors="replace")
         if code != 0:
             raise Failed(f"claude exited with {code}")
-        try:
-            return json.loads(text)
-        except ValueError as exc:
-            raise Failed("the model printed no JSON result") from exc
+        return result_of(text)
+
+    def wait_for_model(self, out_path, seconds):
+        """Wait for claude; once its final answer is in the live output and it still runs ANSWER_GRACE_SECONDS later
+        (it waits for background tasks it started, such as `mvn jetty:run`), end those tasks so it can exit."""
+        deadline = time.monotonic() + seconds
+        answered = None  # monotonic time the final answer was first seen
+        watcher = AnswerWatcher(out_path)
+        while True:
+            try:
+                return self.model_proc.wait(timeout=max(0.1, min(WATCH_SECONDS, deadline - time.monotonic())))
+            except subprocess.TimeoutExpired:
+                pass
+            now = time.monotonic()
+            if now >= deadline:
+                self.log("model time limit reached")
+                raise Failed("model time limit")
+            if answered is None and watcher.answered():
+                answered = now
+            if answered is not None and now - answered >= ANSWER_GRACE_SECONDS:
+                stopped = self.runner.stop_model_helpers()
+                if stopped:
+                    self.log(f"final answer given; stopped {stopped} leftover model processes")
+                answered = now  # look again after another grace period
 
     def stop_model(self):
         proc = self.model_proc
@@ -1273,6 +1301,16 @@ class Run:
             if not self.move_to_clarification():
                 self.log("move to Needs clarification not confirmed; the bot stays assigned")
                 return 1
+        if kind == "pr":
+            # Best effort: a board without the column, or a move that fails, leaves the card in In progress
+            # without the bot, which the dispatcher treats the same way (finished, waiting for a person).
+            moved = self.move_to_column(READY_FOR_REVIEW)
+            if moved is None:
+                self.log("the board has no Ready for review column; the card stays In progress")
+            elif not moved:
+                self.log("move to Ready for review not confirmed; the card stays In progress")
+            else:
+                self.log("moved to Ready for review")
         try:
             self.vk.unassign(self.card, self.me["id"])
         except Unauthorized:
@@ -1349,15 +1387,82 @@ class Run:
         return False
 
     def move_to_clarification(self):
+        return self.move_to_column(NEEDS_CLARIFICATION) is True
+
+    def move_to_column(self, title):
+        """Move the card into the column of that title and read it back: True when it is there, False when the move
+        failed or did not stick, None when the board has no column of that title (nothing was written)."""
         try:
             view = self.vk.kanban_view(self.project)
-            bucket = self.vk.bucket_id(self.project, view, NEEDS_CLARIFICATION)
+            try:
+                bucket = self.vk.bucket_id(self.project, view, title)
+            except Failed:
+                return None
             self.vk.move(self.project, view, bucket, self.card)
             card = self.vk.task(self.card)
         except (ApiError, Failed) as exc:
             self.log(f"move failed: {exc}")
             return False
-        return any(b.get("title") == NEEDS_CLARIFICATION for b in card.get("buckets") or [])
+        return any(b.get("title") == title for b in card.get("buckets") or [])
+
+
+class AnswerWatcher:
+    """Reads the model's stream-json output as it grows and tells whether the final answer (the StructuredOutput
+    tool call of an assistant event) has been given. Reads at most MAX_RESULT_BYTES; partial lines wait."""
+
+    def __init__(self, path):
+        self.path = path
+        self.offset = 0
+        self.rest = b""
+        self.seen = False
+
+    def answered(self):
+        if self.seen or self.offset >= MAX_RESULT_BYTES:
+            return self.seen
+        try:
+            with open(self.path, "rb") as handle:
+                handle.seek(self.offset)
+                chunk = handle.read(MAX_RESULT_BYTES - self.offset)
+        except OSError:
+            return False
+        self.offset += len(chunk)
+        lines = (self.rest + chunk).split(b"\n")
+        self.rest = lines.pop()
+        for line in lines:
+            if b'"StructuredOutput"' not in line:
+                continue
+            try:
+                event = json.loads(line)
+            except ValueError:
+                continue
+            content = ((event.get("message") or {}).get("content") if isinstance(event, dict) else None) or []
+            if event.get("type") == "assistant" and any(
+                    isinstance(c, dict) and c.get("type") == "tool_use" and c.get("name") == "StructuredOutput"
+                    for c in content):
+                self.seen = True
+        return self.seen
+
+
+def result_of(text):
+    """The result object of claude's output: the `result` event of stream-json (the last one), or a single JSON
+    object (the plain json format)."""
+    try:
+        whole = json.loads(text)
+    except ValueError:
+        whole = None
+    if isinstance(whole, dict):
+        return whole
+    for line in reversed(text.splitlines()):
+        line = line.strip()
+        if not line:
+            continue
+        try:
+            event = json.loads(line)
+        except ValueError:
+            continue
+        if isinstance(event, dict) and event.get("type") == "result":
+            return event
+    raise Failed("the model printed no JSON result")
 
 
 def load_config(path):
