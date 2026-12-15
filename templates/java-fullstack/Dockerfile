@@ -8,6 +8,9 @@
 #   BASE_IMAGE    — base image (overridable via the workspace_image variable, D-02)
 #   JDK           — which JDK to install: adoptium-21 | adoptium-25 | oracle-21 | oracle-25
 #   MAVEN_VERSION — pinned Apache Maven version (3.9.x)
+#   ORACLE_JDK_VERSION, ORACLE_JDK_SHA256_X64, ORACLE_JDK_SHA256_AARCH64 — optional, oracle-* only: install
+#                   exactly this Oracle release from Oracle's archive instead of "latest", checked against the
+#                   given SHA-256 of the architecture being built. Empty (the default) keeps "latest".
 #
 # Everything is installed SYSTEM-WIDE (/opt, /usr) — NOT under /home/coder, which
 # is a persistent Docker volume that shadows anything baked into the user's home
@@ -25,6 +28,9 @@ FROM ${BASE_IMAGE}
 
 ARG JDK=adoptium-21
 ARG MAVEN_VERSION=3.9.16
+ARG ORACLE_JDK_VERSION=
+ARG ORACLE_JDK_SHA256_X64=
+ARG ORACLE_JDK_SHA256_AARCH64=
 
 # Root for system installs; the base image drops back to the coder user at the end.
 USER root
@@ -76,9 +82,18 @@ RUN set -eux; \
       oracle-25)   url="https://download.oracle.com/java/25/latest/jdk-25_linux-${jarch}_bin.tar.gz" ;; \
       *) echo "ERROR: unknown JDK selection '$JDK'" >&2; exit 1 ;; \
     esac; \
-    echo "Installing JDK '$JDK' for '$arch' from: $url"; \
+    want=""; \
+    if [ -n "$ORACLE_JDK_VERSION" ]; then \
+      case "$JDK" in oracle-*) ;; *) echo "ERROR: ORACLE_JDK_VERSION needs an oracle-* JDK" >&2; exit 1 ;; esac; \
+      major="${ORACLE_JDK_VERSION%%.*}"; \
+      url="https://download.oracle.com/java/${major}/archive/jdk-${ORACLE_JDK_VERSION}_linux-${jarch}_bin.tar.gz"; \
+      if [ "$jarch" = x64 ]; then want="$ORACLE_JDK_SHA256_X64"; else want="$ORACLE_JDK_SHA256_AARCH64"; fi; \
+      [ -n "$want" ] || { echo "ERROR: no SHA-256 given for the pinned Oracle JDK on $jarch" >&2; exit 1; }; \
+    fi; \
+    echo "Installing JDK '$JDK' ${ORACLE_JDK_VERSION:+($ORACLE_JDK_VERSION) }for '$arch' from: $url"; \
     mkdir -p /opt/java/default; \
     curl -fsSL "$url" -o /tmp/jdk.tar.gz; \
+    if [ -n "$want" ]; then echo "$want  /tmp/jdk.tar.gz" | sha256sum -c -; fi; \
     tar -xzf /tmp/jdk.tar.gz -C /opt/java/default --strip-components=1; \
     rm -f /tmp/jdk.tar.gz; \
     test -x /opt/java/default/bin/java; \

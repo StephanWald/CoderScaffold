@@ -72,7 +72,7 @@ variable "docker_socket" {
 # if socket access inside the workspace returns "permission denied".
 variable "docker_group_id" {
   default     = "999"
-  description = "GID of the host's docker group (used for /var/run/docker.sock access). Discover with: stat -c '%g' /var/run/docker.sock on the host. Override if your host docker socket GID differs from 999 (the Debian/Ubuntu default)."
+  description = "GID of the host's docker group (used for /var/run/docker.sock access). Discover with: stat -c '%g' /var/run/docker.sock on the host. scripts/push-templates.sh passes the host's docker group GID; never chgrp the socket from a workspace (it is the host's socket)."
   type        = string
 }
 
