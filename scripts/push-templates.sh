@@ -359,6 +359,22 @@ ensure_template_lockfile() {
 # global shell options (shopt -s nullglob would affect the whole script).
 # compgen -G returns exit 0 if any match is found, non-zero if none.
 # ---------------------------------------------------------------------------
+# The host's docker group GID for the templates' docker_group_id (DOCKER_GROUP_ID in .env or the environment
+# wins). Taken from the group, not from the socket: the socket's group is what a bad chgrp changes.
+if [[ -z "${DOCKER_GROUP_ID:-}" ]]; then
+  DOCKER_GROUP_ID=$(getent group docker 2>/dev/null | cut -d: -f3 || true)
+fi
+DOCKER_GROUP_ID=${DOCKER_GROUP_ID:-}
+if [[ -n "${DOCKER_GROUP_ID}" ]]; then
+  echo "docker_group_id=${DOCKER_GROUP_ID} (the host's docker group)"
+  sock_gid=$(stat -c '%g' /var/run/docker.sock 2>/dev/null || true)
+  if [[ -n "${sock_gid}" && "${sock_gid}" != "${DOCKER_GROUP_ID}" ]]; then
+    echo "WARN: /var/run/docker.sock has group ${sock_gid}, not the docker group ${DOCKER_GROUP_ID}; restore it with: sudo chgrp docker /var/run/docker.sock" >&2
+  fi
+else
+  echo "WARN: no docker group on this host and DOCKER_GROUP_ID unset; the templates keep their docker_group_id default" >&2
+fi
+
 failed=()   # names of templates that failed to push
 pushed=()   # names of templates successfully pushed
 found_any=0 # becomes 1 when at least one subdir with a .tf file is found
@@ -398,6 +414,14 @@ for dir in "${PROJECT_ROOT}"/templates/*/; do
   # the image at build time via var.bbj_license_server — if it is NOT passed here,
   # the image builds with an EMPTY BLS server and BBjServices reports "No license
   # servers are configured" at runtime. Source it from .env (BBJ_LICENSE_SERVER).
+  # docker_group_id: the group the workspace user gets for the mounted /var/run/docker.sock. The template default
+  # (999) is wrong on hosts whose docker group has another GID, and a workspace without access tends to "fix" it
+  # with `sudo chgrp docker /var/run/docker.sock`, which changes the HOST socket (it is a bind mount) to the
+  # container's docker GID and locks out the Coder server and the host's docker group. So pass the host's value.
+  if [[ -n "${DOCKER_GROUP_ID}" ]] && grep -q 'variable "docker_group_id"' "${dir%/}"/*.tf 2>/dev/null; then
+    push_args+=("--variable" "docker_group_id=${DOCKER_GROUP_ID}")
+  fi
+
   case "${name}" in
     bbj-services)
       if [[ -n "${BBJ_LICENSE_SERVER:-}" ]]; then
