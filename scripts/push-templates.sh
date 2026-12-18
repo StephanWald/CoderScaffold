@@ -143,8 +143,9 @@ elif [[ ! -d "${ASSETS}" ]]; then
   echo "WARN: BBJ_ASSETS_PATH (${ASSETS}) does not exist — skipping Dockerfile asset staging." >&2
 elif [[ ! -f "${PROJECT_ROOT}/templates/bbj-services/Dockerfile" ]]; then
   echo "WARN: templates/bbj-services/Dockerfile not found — skipping Dockerfile asset staging." >&2
+elif ! cp "${PROJECT_ROOT}/templates/bbj-services/Dockerfile" "${ASSETS}/Dockerfile"; then
+  echo "WARN: could not write ${ASSETS}/Dockerfile (check ownership/permissions, e.g. 'sudo chown -R \$(id -u):\$(id -g) ${ASSETS}') — skipping Dockerfile asset staging; the staged copy may be stale." >&2
 else
-  cp "${PROJECT_ROOT}/templates/bbj-services/Dockerfile" "${ASSETS}/Dockerfile"
   echo "Staged templates/bbj-services/Dockerfile -> ${ASSETS}/Dockerfile"
   # Informational prereq check — never blocking (certificate.bls and playback.properties
   # are operator-supplied; this script does not stage them).
