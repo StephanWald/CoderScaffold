@@ -27,11 +27,11 @@ terraform {
   required_providers {
     coder = {
       source  = "coder/coder"
-      version = "~> 2.18"
+      version = "~> 2.20"
     }
     docker = {
       source  = "kreuzwerker/docker"
-      version = "~> 4.4"
+      version = "~> 4.7"
     }
   }
   required_version = ">= 1.9"
@@ -638,7 +638,7 @@ resource "docker_container" "workspace" {
 module "code-server" {
   count        = data.coder_workspace.me.start_count
   source       = "registry.coder.com/coder/code-server/coder"
-  version      = "1.5.0"
+  version      = "1.6.0"
   agent_id     = coder_agent.main.id
   folder       = "/home/coder/CoderScaffold"
   display_name = "VS Code"
@@ -666,7 +666,7 @@ module "jetbrains-gateway" {
 # Note: the CLI version is intentionally unpinned (no version pin argument) — a deliberate
 # exception to the repo's pin-everything ethos. The Claude CLI moves fast; latest-on-start
 # ensures the current stable release is always used. Revisit if CLI churn causes workspace
-# breakage (D-06). The claude-code module (v5.2.0) does not take agent_name, folder,
+# breakage (D-06). The claude-code module (v5.5.3) does not take agent_name, folder,
 # or order — passing any of them fails `terraform plan` with "Unsupported argument".
 # pre_install_script = local.claude_pre_install_gate (see the locals block)
 # holds the module's installer until the startup_script has symlinked ~/.claude
@@ -675,7 +675,7 @@ module "jetbrains-gateway" {
 module "claude-code" {
   count               = data.coder_workspace.me.start_count
   source              = "registry.coder.com/coder/claude-code/coder"
-  version             = "5.2.0"
+  version             = "5.5.3"
   agent_id            = coder_agent.main.id
   anthropic_api_key   = var.anthropic_api_key
   install_claude_code = true

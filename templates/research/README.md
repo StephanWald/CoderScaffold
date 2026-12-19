@@ -8,7 +8,7 @@ environment.
 
 ## What it provides
 
-- **Selectable CPython** — 3.13 (default), 3.12, or 3.11. The version is a **build-time**
+- **Selectable CPython** — 3.14 (default), 3.13, 3.12, or 3.11. The version is a **build-time**
   choice (prompted at workspace creation); selecting a different version rebuilds the workspace
   image and produces a separately-cached layer. Other versions remain available at runtime via
   `uv python install <version>` without a rebuild.
@@ -106,7 +106,7 @@ coder templates push research --directory templates/research/ -y
 # Server-side display metadata (not Terraform-managed — set after the first push)
 coder templates edit research \
   --display-name "Research" \
-  --description "Research workspace: Python (3.13/3.12/3.11), ruff/mypy/pytest/ipython, anthropic + claude-agent-sdk, JupyterLab, VS Code, PyCharm, Claude Code + MCP + GSD, Feynman AI research agent." \
+  --description "Research workspace: Python (3.14/3.13/3.12/3.11), ruff/mypy/pytest/ipython, anthropic + claude-agent-sdk, JupyterLab, VS Code, PyCharm, Claude Code + MCP + GSD, Feynman AI research agent." \
   --icon "/icon/python.svg"
 ```
 
@@ -128,12 +128,12 @@ a running Coder server before trusting this template in production. Static HCL c
 deferred per project memory: "Infra needs a live deploy gate."
 
 - [ ] `coder templates push research --directory templates/research/ -y` succeeds
-- [ ] Workspace builds for each python_version: 3.13, 3.12, and 3.11
+- [ ] Workspace builds for each python_version: 3.14, 3.13, 3.12, and 3.11
 - [ ] `python --version` output matches the selected python_version; `python -c "import anthropic, claude_agent_sdk"` succeeds in a fresh login shell
 - [ ] `ruff`, `mypy`, `pytest`, `ipython`, `jupyter`, `uv`, and `uvx` are all on PATH
 - [ ] IDE buttons appear and open correctly: VS Code (browser), VS Code Desktop, PyCharm Professional (JetBrains Gateway)
 - [ ] JupyterLab app button appears in the workspace and launches JupyterLab successfully
-- [ ] Confirm the vscode-desktop module (`registry.coder.com/coder/vscode-desktop/coder @ 1.1.0`) and jupyterlab module (`registry.coder.com/coder/jupyterlab/coder @ 1.1.0`) source/version pins resolve at push time; bump pins if the registry has newer versions or if either module does not exist (activate the commented `coder_app` fallback for JupyterLab)
+- [ ] Confirm the vscode-desktop module (`registry.coder.com/coder/vscode-desktop/coder @ 1.3.1`) and jupyterlab module (`registry.coder.com/coder/jupyterlab/coder @ 1.3.2`) source/version pins resolve at push time; bump pins if the registry has newer versions or if either module does not exist (activate the commented `coder_app` fallback for JupyterLab)
 - [ ] Claude Code, webforJ MCP server, and GSD are all present and functional in the owner-shared volume
 - [ ] Second/third start emits no startup_script errors (idempotence gate)
 - [ ] `feynman --version` succeeds in a fresh login shell (system PATH; not shadowed by the home volume)

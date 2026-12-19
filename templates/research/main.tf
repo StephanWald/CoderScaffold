@@ -4,7 +4,7 @@
 # drafting, experiment planning, citations; https://www.feynman.is/).
 #
 # Provisions Coder workspaces as Docker containers on the host, pre-loaded with:
-#   - a build-time-selected CPython (3.13/3.12/3.11) via uv
+#   - a build-time-selected CPython (3.14/3.13/3.12/3.11) via uv
 #   - ruff/mypy/pytest/ipython pre-baked system-wide
 #   - anthropic + claude-agent-sdk importable from the default python
 #   - JupyterLab (browser notebook / lab environment)
@@ -44,11 +44,11 @@ terraform {
   required_providers {
     coder = {
       source  = "coder/coder"
-      version = "~> 2.18"
+      version = "~> 2.20"
     }
     docker = {
       source  = "kreuzwerker/docker"
-      version = "~> 4.4"
+      version = "~> 4.7"
     }
   }
   required_version = ">= 1.9"
@@ -122,11 +122,15 @@ data "coder_parameter" "python_version" {
   display_name = "Python version"
   description  = "CPython version to install. Build-time selection — changing it rebuilds the workspace image. Other versions are available at runtime via `uv python install`."
   type         = "string"
-  default      = "3.13"
+  default      = "3.14"
   mutable      = true
   icon         = "/icon/python.svg"
   order        = 2
 
+  option {
+    name  = "Python 3.14"
+    value = "3.14"
+  }
   option {
     name  = "Python 3.13"
     value = "3.13"
@@ -632,7 +636,7 @@ resource "docker_container" "workspace" {
 module "code-server" {
   count        = data.coder_workspace.me.start_count
   source       = "registry.coder.com/coder/code-server/coder"
-  version      = "1.5.0"
+  version      = "1.6.0"
   agent_id     = coder_agent.main.id
   folder       = local.project_folder
   display_name = "VS Code"
@@ -642,12 +646,12 @@ module "code-server" {
 
 # VS Code Desktop — opens the user's locally-installed VS Code over SSH.
 # [LIVE-VERIFY] Confirm the module exists at registry.coder.com/coder/vscode-desktop/coder,
-# verify the exact latest version (1.1.0 is last-known-good), and confirm the
+# verify the exact latest version (1.3.1 is last-known-good), and confirm the
 # `folder` variable is accepted — bump the pin if the registry has a newer version.
 module "vscode-desktop" {
   count    = data.coder_workspace.me.start_count
   source   = "registry.coder.com/coder/vscode-desktop/coder"
-  version  = "1.1.0" # [LIVE-VERIFY] confirm version at push time
+  version  = "1.3.1" # [LIVE-VERIFY] confirm version at push time
   agent_id = coder_agent.main.id
   folder   = local.project_folder
   order    = 2
@@ -669,14 +673,14 @@ module "jetbrains-gateway" {
 
 # JupyterLab — PRIMARY path: registry module.
 # [LIVE-VERIFY] Confirm the module exists at registry.coder.com/coder/jupyterlab/coder,
-# verify the exact latest version (1.1.0 is last-known-good), and confirm the
+# verify the exact latest version (1.3.2 is last-known-good), and confirm the
 # variable names (agent_id, order) at push time. Bump pin if registry has newer.
 # FALLBACK (if the module is confirmed nonexistent live): comment this module block
 # and uncomment the coder_app + startup_script launch block below.
 module "jupyterlab" {
   count    = data.coder_workspace.me.start_count
   source   = "registry.coder.com/coder/jupyterlab/coder"
-  version  = "1.1.0" # [LIVE-VERIFY] confirm version at push time
+  version  = "1.3.2" # [LIVE-VERIFY] confirm version at push time
   agent_id = coder_agent.main.id
   order    = 4
 }
@@ -714,7 +718,7 @@ module "jupyterlab" {
 
 # Claude Code CLI — installs latest CLI and wires ANTHROPIC_API_KEY. CLI version
 # intentionally unpinned (the Claude CLI moves fast; latest-on-start is wanted).
-# The module (v5.2.0) does not take agent_name/folder/order.
+# The module (v5.5.3) does not take agent_name/folder/order.
 # pre_install_script = local.claude_pre_install_gate (see the locals block)
 # holds the module's installer until the startup_script has symlinked ~/.claude
 # onto the shared volume; without it the installer raced the shared-volume
@@ -722,7 +726,7 @@ module "jupyterlab" {
 module "claude-code" {
   count               = data.coder_workspace.me.start_count
   source              = "registry.coder.com/coder/claude-code/coder"
-  version             = "5.2.0"
+  version             = "5.5.3"
   agent_id            = coder_agent.main.id
   anthropic_api_key   = var.anthropic_api_key
   install_claude_code = true

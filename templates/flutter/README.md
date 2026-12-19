@@ -97,8 +97,8 @@ checks are deferred per project memory: "Infra needs a live deploy gate."
 - [ ] IDE buttons appear and open correctly: VS Code (browser, with Dart + Flutter
       extensions pre-installed), VS Code Desktop, IntelliJ IDEA Ultimate (JetBrains Gateway)
 - [ ] Confirm the module source/version pins resolve at push time and bump if newer:
-      `code-server @ 1.5.0`, `vscode-desktop @ 1.1.0`, `jetbrains-gateway @ 1.2.6`,
-      `claude-code @ 5.2.0`; confirm the code-server `extensions` ids
+      `code-server @ 1.6.0`, `vscode-desktop @ 1.3.1`, `jetbrains-gateway @ 1.2.6`,
+      `claude-code @ 5.5.3`; confirm the code-server `extensions` ids
       (`Dart-Code.dart-code`, `Dart-Code.flutter`) install from Open VSX
 - [ ] Confirm the `/icon/flutter.svg` icon resolves in the Coder UI (fallback: `/icon/dart.svg`)
 - [ ] Claude Code, webforJ MCP server, and GSD are all present and

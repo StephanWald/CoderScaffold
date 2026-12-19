@@ -39,11 +39,11 @@ terraform {
   required_providers {
     coder = {
       source  = "coder/coder"
-      version = "~> 2.18"
+      version = "~> 2.20"
     }
     docker = {
       source  = "kreuzwerker/docker"
-      version = "~> 4.4"
+      version = "~> 4.7"
     }
   }
   required_version = ">= 1.9"
@@ -979,7 +979,7 @@ resource "docker_container" "workspace" {
 module "code-server" {
   count        = data.coder_workspace.me.start_count
   source       = "registry.coder.com/coder/code-server/coder"
-  version      = "1.5.0"
+  version      = "1.6.0"
   agent_id     = coder_agent.main.id
   folder       = local.project_folder
   display_name = "VS Code"
@@ -1009,7 +1009,7 @@ module "jetbrains-gateway" {
 module "claude-code" {
   count               = data.coder_workspace.me.start_count
   source              = "registry.coder.com/coder/claude-code/coder"
-  version             = "5.2.0"
+  version             = "5.5.3"
   agent_id            = coder_agent.main.id
   anthropic_api_key   = var.anthropic_api_key
   install_claude_code = true

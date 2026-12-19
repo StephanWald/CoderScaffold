@@ -6,7 +6,7 @@
 #
 # Build args (set by main.tf from the workspace's coder_parameter values):
 #   BASE_IMAGE     — base image (overridable via the workspace_image variable, D-02)
-#   PYTHON_VERSION — which CPython to install: 3.13 | 3.12 | 3.11 (default 3.13)
+#   PYTHON_VERSION — which CPython to install: 3.14 | 3.13 | 3.12 | 3.11 (default 3.14)
 #
 # Everything is installed SYSTEM-WIDE (/opt, /usr) — NOT under /home/coder, which
 # is a persistent Docker volume that shadows anything baked into the user's home
@@ -15,7 +15,7 @@
 ARG BASE_IMAGE=codercom/enterprise-base:ubuntu
 FROM ${BASE_IMAGE}
 
-ARG PYTHON_VERSION=3.13
+ARG PYTHON_VERSION=3.14
 
 # Root for system installs; the base image drops back to the coder user at the end.
 USER root
@@ -304,7 +304,7 @@ RUN chmod 0755 /usr/local/bin/claude-share-selftest
 # ARG per the repo's pin-don't-float convention; node/npm are guaranteed
 # present from the NodeSource block above (no apt work needed). Config/auth
 # persist per owner: ~/.codex is symlinked onto the shared volume in main.tf.
-ARG CODEX_VERSION=0.155.1
+ARG CODEX_VERSION=0.179.0
 RUN npm install -g @openai/codex@${CODEX_VERSION}
 
 # ── herdr-core (hc) ──────────────────────────────────────────────────────────
@@ -321,7 +321,7 @@ RUN npm install -g @openai/codex@${CODEX_VERSION}
 # come from the base image (no apt work needed). A fresh install does not start
 # a core server. herdr clients register the workspace with
 # `hc machine add coder.<workspace>` after `coder config-ssh` (see README).
-ARG HC_VERSION=0.1.21
+ARG HC_VERSION=0.1.23
 RUN set -eux; \
     curl -fsSL https://releases.herdr.dev/core/install.sh -o /tmp/hc-install.sh; \
     HC_VERSION="${HC_VERSION}" HC_INSTALL_DIR=/usr/local/bin sh /tmp/hc-install.sh; \
