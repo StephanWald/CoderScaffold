@@ -2,7 +2,7 @@
 // Equips a maintainer of THIS repo with: Docker Compose, Terraform (for template
 // validation), shellcheck (for script linting), and Claude Code (AI assistant).
 //
-// The javascript-node base image is kept for its Node.js/npm, which the GSD
+// The javascript-node base image (Node 26 LTS, Debian 13 trixie) is kept for its Node.js/npm, which the GSD
 // toolchain (npx @opengsd/gsd-core) requires.
 //
 // Feature major-version pins (":1") below resolve to a specific patch at build
@@ -12,7 +12,7 @@
 // confirm resolved versions before relying on them in production.
 {
 	"name": "CoderScaffold Maintainer",
-	"image": "mcr.microsoft.com/devcontainers/javascript-node:1-18-bullseye",
+	"image": "mcr.microsoft.com/devcontainers/javascript-node:26-trixie",
 
 	"features": {
 		// Keep claude-code:1.0 EXACTLY — devcontainer-lock.json pins it to 1.0.5;
