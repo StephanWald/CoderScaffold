@@ -3,10 +3,10 @@ gsd_state_version: "1.0"
 milestone: v1.1
 status: Awaiting next milestone
 stopped_at: Phase 04 marked complete (UAT 4/5 live-passed, owner-isolation acknowledged gate). Milestone v1.1 100% complete.
-last_updated: "2026-12-19T17:22:35.850Z"
-last_activity: 2026-11-30
+last_updated: "2026-12-19T17:50:02.938Z"
+last_activity: 2026-12-19
 last_activity_desc: "Completed quick task 261030-94f: tmux auto-attach limited to the Coder browser web terminal (SSH_TTY unset + parent comm coder); coder ssh / herdr / IDE shells bare; CODER_TMUX_AUTOATTACH override; README + herdr note; 9 Dockerfiles (7 public + 2 CoderPrivate). Commits 28e36b2, ac3f9cc, CoderPrivate 6bef074 (rebased from 31e2bfa)."
-state_head: 9dc72c5b6d0d77f27a2b57e6c9137b006ef59d37
+state_head: a7c73f403f72699e4ddb1cc0684933a1f08765bc
 progress:
   total_phases: 0
   completed_phases: 0
@@ -31,7 +31,7 @@ See: .planning/PROJECT.md (updated 2026-06-18)
 Phase: Milestone v1.1 complete
 Plan: —
 Status: Awaiting next milestone
-Last activity: 2026-12-19 - Completed quick task 261219-p0b: Gate claude-code module install on the ~/.claude shared-volume symlink
+Last activity: 2026-12-19 - Completed quick task 261219-pj0: Bump all pins to latest stable
 
 Previous activity: 2026-09-20 — Completed quick task 260920-osn: README gains a "BBj / BBjServices template" section documenting the BBj install-file workflow — place installer `*.jar`s + `certificate.bls` + `playback.properties` in `bbj-assets/` (BBJ_ASSETS_PATH default, mounted ro at /mnt/bbj-assets), then run `./scripts/push-templates.sh` (stages the Dockerfile, regenerates the jars.json dropdown snapshot). Commit d9d1dde.
 
@@ -195,6 +195,7 @@ None. All planned work for milestone v1.1 is complete.
 | 261122-cs3 | Add herdr-core (hc) to every workspace template Dockerfile, pinned via HC_VERSION | 2026-11-22 | c5ee0b3 | [261122-cs3-add-herdr-core-hc-to-every-workspace-tem](./quick/261122-cs3-add-herdr-core-hc-to-every-workspace-tem/) |
 | 261130-j4u | Remove MemPalace from coder and coder-bbj-private setups | 2026-11-30 | fa0e4bf | [261130-j4u-remove-mempalace-from-coder-and-coder-bb](./quick/261130-j4u-remove-mempalace-from-coder-and-coder-bb/) |
 | 261219-p0b | Gate claude-code module install on the ~/.claude shared-volume symlink (fixes fresh-workspace install race) | 2026-12-19 | 9dc72c5 | [261219-p0b-fix-claude-code-install-race-install-cla](./quick/261219-p0b-fix-claude-code-install-race-install-cla/) |
+| 261219-pj0 | Bump all pins to latest stable (Coder v2.39.7, providers, modules, Codex, hc, Python 3.14; Postgres stays 17) | 2026-12-19 | a7c73f4 | [261219-pj0-bump-all-pins-to-latest-stable-across-co](./quick/261219-pj0-bump-all-pins-to-latest-stable-across-co/) |
 
 ## Deferred Items
 
