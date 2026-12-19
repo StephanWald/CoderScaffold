@@ -3,10 +3,10 @@ gsd_state_version: "1.0"
 milestone: v1.1
 status: Awaiting next milestone
 stopped_at: Phase 04 marked complete (UAT 4/5 live-passed, owner-isolation acknowledged gate). Milestone v1.1 100% complete.
-last_updated: "2026-11-30T13:01:59.920Z"
-last_activity: 2026-11-22
+last_updated: "2026-12-19T17:22:35.850Z"
+last_activity: 2026-11-30
 last_activity_desc: "Completed quick task 261030-94f: tmux auto-attach limited to the Coder browser web terminal (SSH_TTY unset + parent comm coder); coder ssh / herdr / IDE shells bare; CODER_TMUX_AUTOATTACH override; README + herdr note; 9 Dockerfiles (7 public + 2 CoderPrivate). Commits 28e36b2, ac3f9cc, CoderPrivate 6bef074 (rebased from 31e2bfa)."
-state_head: fa0e4bf939eddd9cde0848ace5ac0e8398b8aee1
+state_head: 9dc72c5b6d0d77f27a2b57e6c9137b006ef59d37
 progress:
   total_phases: 0
   completed_phases: 0
@@ -31,7 +31,7 @@ See: .planning/PROJECT.md (updated 2026-06-18)
 Phase: Milestone v1.1 complete
 Plan: —
 Status: Awaiting next milestone
-Last activity: 2026-11-30 - Completed quick task 261130-j4u: Remove MemPalace from coder and coder-bbj-private setups
+Last activity: 2026-12-19 - Completed quick task 261219-p0b: Gate claude-code module install on the ~/.claude shared-volume symlink
 
 Previous activity: 2026-09-20 — Completed quick task 260920-osn: README gains a "BBj / BBjServices template" section documenting the BBj install-file workflow — place installer `*.jar`s + `certificate.bls` + `playback.properties` in `bbj-assets/` (BBJ_ASSETS_PATH default, mounted ro at /mnt/bbj-assets), then run `./scripts/push-templates.sh` (stages the Dockerfile, regenerates the jars.json dropdown snapshot). Commit d9d1dde.
 
@@ -194,6 +194,7 @@ None. All planned work for milestone v1.1 is complete.
 | 261030-94f | Restrict tmux auto-attach to the Coder browser web terminal so herdr, coder ssh and IDE-spawned shells get a bare shell | 2026-10-30 | ac3f9cc | [261030-94f-restrict-tmux-auto-attach-to-the-coder-b](./quick/261030-94f-restrict-tmux-auto-attach-to-the-coder-b/) |
 | 261122-cs3 | Add herdr-core (hc) to every workspace template Dockerfile, pinned via HC_VERSION | 2026-11-22 | c5ee0b3 | [261122-cs3-add-herdr-core-hc-to-every-workspace-tem](./quick/261122-cs3-add-herdr-core-hc-to-every-workspace-tem/) |
 | 261130-j4u | Remove MemPalace from coder and coder-bbj-private setups | 2026-11-30 | fa0e4bf | [261130-j4u-remove-mempalace-from-coder-and-coder-bb](./quick/261130-j4u-remove-mempalace-from-coder-and-coder-bb/) |
+| 261219-p0b | Gate claude-code module install on the ~/.claude shared-volume symlink (fixes fresh-workspace install race) | 2026-12-19 | 9dc72c5 | [261219-p0b-fix-claude-code-install-race-install-cla](./quick/261219-p0b-fix-claude-code-install-race-install-cla/) |
 
 ## Deferred Items
 
