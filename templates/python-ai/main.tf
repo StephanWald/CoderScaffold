@@ -164,6 +164,27 @@ locals {
   repo_url       = data.coder_parameter.git_repo.value
   repo_name      = local.repo_url != "" ? replace(basename(local.repo_url), ".git", "") : ""
   project_folder = local.repo_name != "" ? "/home/coder/${local.repo_name}" : "/home/coder"
+
+  # Claude Code install gate (quick 261219-p0b). Passed to module "claude-code"
+  # as pre_install_script: the module's coder-utils wrapper runs it as its own
+  # coder_script and makes the install script `coder exp sync want` it, so the
+  # official installer starts only after this exits. It waits until the
+  # startup_script has replaced ~/.claude with the symlink into the per-owner
+  # shared volume — on a fresh home the installer's download into
+  # ~/.claude/downloads otherwise lands in a real ~/.claude that the
+  # shared-volume migration copies away and rm -rf's mid-download ("Checksum
+  # verification failed" / "claude: command not found"). Always exits 0. The
+  # 240s cap stays under the 5m default dependency timeout of
+  # `coder exp sync start`, so the install script never times out on the gate.
+  claude_pre_install_gate = <<-EOT
+    #!/bin/bash
+    # Wait until the agent startup_script has migrated ~/.claude onto the shared
+    # volume (~/.claude is a symlink). Otherwise the installer's download into
+    # ~/.claude/downloads races that migration's rm -rf (quick 261219-p0b).
+    for i in $(seq 1 240); do [ -L "$HOME/.claude" ] && exit 0; sleep 1; done
+    echo "WARN: ~/.claude not symlinked after 240s; installing anyway" >&2
+    exit 0
+  EOT
 }
 
 # ── Workspace agent ───────────────────────────────────────────────────────────
@@ -690,6 +711,10 @@ module "jupyterlab" {
 # Claude Code CLI — installs latest CLI and wires ANTHROPIC_API_KEY. CLI version
 # intentionally unpinned (the Claude CLI moves fast; latest-on-start is wanted).
 # The module (v5.2.0) does not take agent_name/folder/order.
+# pre_install_script = local.claude_pre_install_gate (see the locals block)
+# holds the module's installer until the startup_script has symlinked ~/.claude
+# onto the shared volume; without it the installer raced the shared-volume
+# migration on fresh workspaces and lost its download (quick 261219-p0b).
 module "claude-code" {
   count               = data.coder_workspace.me.start_count
   source              = "registry.coder.com/coder/claude-code/coder"
@@ -697,6 +722,7 @@ module "claude-code" {
   agent_id            = coder_agent.main.id
   anthropic_api_key   = var.anthropic_api_key
   install_claude_code = true
+  pre_install_script  = local.claude_pre_install_gate
 }
 
 # ── Self-Test app ─────────────────────────────────────────────────────────────
