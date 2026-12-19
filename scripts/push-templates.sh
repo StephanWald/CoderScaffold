@@ -334,13 +334,13 @@ ensure_template_lockfile() {
 
   echo "Generating .terraform.lock.hcl for ${name} via dockerized terraform (this may take a minute)..."
 
-  if ! docker run --rm --user "$(id -u):$(id -g)" -v "${dir}:/tf" -w /tf hashicorp/terraform:1.9 init -backend=false -input=false; then
+  if ! docker run --rm --user "$(id -u):$(id -g)" -v "${dir}:/tf" -w /tf hashicorp/terraform:1.17.3 init -backend=false -input=false; then
     echo "WARN: dockerized 'terraform init' failed for ${name} — cannot generate a lockfile; pushing without one." >&2
     rm -rf "${dir}/.terraform"
     return 0
   fi
 
-  if ! docker run --rm --user "$(id -u):$(id -g)" -v "${dir}:/tf" -w /tf hashicorp/terraform:1.9 providers lock -platform=linux_amd64 -platform=linux_arm64 -platform=darwin_arm64; then
+  if ! docker run --rm --user "$(id -u):$(id -g)" -v "${dir}:/tf" -w /tf hashicorp/terraform:1.17.3 providers lock -platform=linux_amd64 -platform=linux_arm64 -platform=darwin_arm64; then
     echo "WARN: dockerized 'terraform providers lock' failed for ${name} — cannot generate a lockfile; pushing without one." >&2
     rm -rf "${dir}/.terraform"
     return 0

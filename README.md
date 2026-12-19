@@ -403,8 +403,8 @@ lives in the persistent `coder_pgdata` volume and is **not** touched — the new
 database migrations automatically on first start. Only the control plane restarts briefly; running
 workspaces are separate containers and keep running.
 
-> **Stable vs mainline:** Coder ships a *stable* track (e.g. `v2.33.x`) and a *mainline* track
-> (e.g. `v2.34.x`). Prefer stable in production. Never use `:latest` — it can't be rolled back.
+> **Stable vs mainline:** Coder ships a *stable* track (e.g. `v2.39.x`) and a *mainline* track
+> (e.g. `v2.40.x`). Prefer stable in production. Never use `:latest` — it can't be rolled back.
 
 ### With the script (recommended)
 
@@ -417,15 +417,15 @@ with the new server version.
 ./scripts/update-coder.sh --check
 
 # Update to a specific version (backs up the DB first)
-./scripts/update-coder.sh v2.33.9
+./scripts/update-coder.sh v2.39.8
 
 # Optionally re-push templates afterwards, or preview without changing anything
-./scripts/update-coder.sh v2.33.9 --push-templates
-./scripts/update-coder.sh v2.33.9 --dry-run
+./scripts/update-coder.sh v2.39.8 --push-templates
+./scripts/update-coder.sh v2.39.8 --dry-run
 
 # Skip the host CLI alignment (it's warn-only and may need sudo); useful for
 # unattended runs without passwordless sudo
-./scripts/update-coder.sh v2.33.9 --no-cli-update
+./scripts/update-coder.sh v2.39.8 --no-cli-update
 ```
 
 Like the other scripts it is non-interactive and returns meaningful exit codes (`0` success, `1`
@@ -439,7 +439,7 @@ automation.
 ./scripts/backup.sh
 
 # 2. Pin the new version in .env
-#    CODER_VERSION=v2.33.9
+#    CODER_VERSION=v2.39.8
 
 # 3. Pull and recreate (database is unchanged)
 docker compose pull coder
@@ -454,6 +454,27 @@ docker compose exec coder coder version
 
 `.env` (gitignored) drives your running instance. To update the value the repo ships, also bump the
 `CODER_VERSION` default in `compose.yaml` and the example in `.env.example`, then commit.
+
+### Upgrading from v2.33 to v2.39
+
+- **Back up first.** `update-coder.sh` does this automatically; on the manual path, run
+  `./scripts/backup.sh` before pulling.
+- **Expect a short outage on the first start.** The first v2.39 start runs every migration since
+  v2.33, including a `connection_logs` rewrite that locks that table (about 50 seconds per 10 million
+  rows). Running workspaces keep running. The migrations are forward-only, so a rollback needs the
+  pre-upgrade dump (see [Rollback](#rollback)).
+- **AI Gateway is off here.** Since v2.34 the AI Gateway is on by default upstream. `compose.yaml`
+  pins `CODER_AI_GATEWAY_ENABLED` to `false` so nothing changes; set it to `true` in `.env` to opt in.
+- **Coder Tasks were removed in v2.38.** These templates never used `coder_ai_task`, so nothing needs
+  migrating.
+- **Confirmation prompts.** `coder update` and `coder users edit-roles --roles` now ask for
+  confirmation, so automation must pass `-y`. The repo scripts do not call them.
+- **Re-push the templates.** Once the server is healthy on v2.39.7, run `./scripts/push-templates.sh`.
+  The templates now need `coder/coder ~> 2.20`, `kreuzwerker/docker ~> 4.7` and `claude-code` 5.5.3,
+  and the committed lockfiles match. Image changes (Codex, hc, Python 3.14 default) rebuild on each
+  workspace's next start.
+- **Postgres stays on `postgres:17`.** This bump does not change the database major; moving to 18
+  needs a backup, an empty data directory, then a restore.
 
 ### Rollback
 
@@ -567,7 +588,7 @@ with first-class AI tooling. It mirrors the structure and proven idioms of the J
 template (same Claude Code / MCP / GSD plumbing, same owner-shared volume pattern)
 with the Java/Maven toolchain replaced by:
 
-- **uv-managed CPython** — selectable at workspace creation (3.13, 3.12, or 3.11); build-time
+- **uv-managed CPython** — selectable at workspace creation (3.14, 3.13, 3.12, or 3.11); build-time
   selection produces a separate cached image per version. Other versions available at runtime
   via `uv python install`.
 - **Pre-baked dev tools** — `ruff`, `mypy`, `pytest`, `ipython` (system-wide shims in
@@ -583,7 +604,7 @@ coder templates push python-ai --directory templates/python-ai/ -y
 # Server-side display metadata (not Terraform-managed — set after the first push)
 coder templates edit python-ai \
   --display-name "Python AI" \
-  --description "Python workspace: selectable CPython (3.13/3.12/3.11), ruff/mypy/pytest/ipython, anthropic + claude-agent-sdk, JupyterLab, VS Code, PyCharm, Claude Code + MCP + GSD." \
+  --description "Python workspace: selectable CPython (3.14/3.13/3.12/3.11), ruff/mypy/pytest/ipython, anthropic + claude-agent-sdk, JupyterLab, VS Code, PyCharm, Claude Code + MCP + GSD." \
   --icon "/icon/python.svg"
 ```
 
@@ -764,7 +785,7 @@ unset for herdr connections.
 Every template image ships herdr-core's `hc` CLI preinstalled at `/usr/local/bin/hc` (a
 symlink to `/usr/local/bin/herdr-core`). It sits outside the volume-backed home directory, so
 it survives workspace restarts and the workspace side needs no install step. The version is
-pinned by `ARG HC_VERSION` (currently `0.1.21`) in each `templates/*/Dockerfile`. To upgrade,
+pinned by `ARG HC_VERSION` (currently `0.1.23`) in each `templates/*/Dockerfile`. To upgrade,
 bump `HC_VERSION` in all seven Dockerfiles and run `./scripts/push-templates.sh`; the
 Dockerfile change triggers an image rebuild on the next workspace build. Do not run
 `hc update` inside a workspace -- the binary is root-owned in the image, and the next

@@ -21,7 +21,7 @@
 # separate containers and are unaffected.
 #
 # Usage:
-#   ./scripts/update-coder.sh <version>     # e.g. ./scripts/update-coder.sh v2.33.9
+#   ./scripts/update-coder.sh <version>     # e.g. ./scripts/update-coder.sh v2.39.8
 #   ./scripts/update-coder.sh               # re-pull/recreate the currently pinned version
 #   ./scripts/update-coder.sh --check       # show current + latest release, then exit
 #   ./scripts/update-coder.sh <version> --push-templates   # also re-push templates after
@@ -62,7 +62,7 @@ PROJECT_ROOT="$(cd "${SCRIPT_DIR}/.." && pwd)"
 ENV_FILE="${PROJECT_ROOT}/.env"
 
 # Defaults that mirror compose.yaml exactly (the ${VAR:-default} fallbacks).
-DEFAULT_VERSION="v2.33.8"
+DEFAULT_VERSION="v2.39.7"
 DEFAULT_REPO="ghcr.io/coder/coder"
 
 # ---------------------------------------------------------------------------
@@ -126,8 +126,8 @@ if [[ "${CHECK_ONLY}" -eq 1 ]]; then
     echo "Latest GitHub release  : (could not reach api.github.com)"
   fi
   echo
-  echo "Coder ships a 'stable' track (e.g. v2.33.x) and a 'mainline' track (e.g."
-  echo "v2.34.x). Prefer stable in production. Browse releases:"
+  echo "Coder ships a 'stable' track (e.g. v2.39.x) and a 'mainline' track (e.g."
+  echo "v2.40.x). Prefer stable in production. Browse releases:"
   echo "  https://github.com/coder/coder/releases"
   echo
   echo "To update: ./scripts/update-coder.sh <version>"
@@ -155,7 +155,7 @@ fi
 # ---------------------------------------------------------------------------
 if [[ -n "${TARGET_VERSION}" ]]; then
   if [[ ! "${TARGET_VERSION}" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
-    echo "ERROR: version '${TARGET_VERSION}' is not of the form vX.Y.Z (e.g. v2.33.9)." >&2
+    echo "ERROR: version '${TARGET_VERSION}' is not of the form vX.Y.Z (e.g. v2.39.8)." >&2
     echo "       Never use ':latest' — pin an explicit version (see --check)." >&2
     exit 1
   fi

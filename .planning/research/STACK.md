@@ -2,7 +2,7 @@
 
 **Project:** Coder Production Scaffold — v1.1 Portable Claude Code Setup
 **Researched:** 2026-06-17
-**Scope:** NEW additions only. v1.0 stack (Coder v2.33.8, postgres:17, kreuzwerker/docker ~> 4.4, coder/coder ~> 2.18, code-server 1.5.0, jetbrains-gateway 1.2.6) is validated and unchanged.
+**Scope:** NEW additions only. v1.0 stack (Coder v2.39.7, postgres:17, kreuzwerker/docker ~> 4.7, coder/coder ~> 2.20, code-server 1.6.0, jetbrains-gateway 1.2.6) was bumped to current stable in quick-261219-pj0 (Postgres deliberately stays on 17).
 
 ---
 
@@ -13,24 +13,24 @@
 | Attribute | Value |
 |-----------|-------|
 | Source | `registry.coder.com/coder/claude-code/coder` |
-| Version to pin | **`5.2.0`** |
+| Version to pin | **`5.5.3`** |
 | Purpose | Install Claude Code CLI in workspace + configure auth env vars |
 | Provider constraint | `coder/coder >= 2.12` |
 | Terraform constraint | `>= 1.9` (matches existing `required_version`) |
 | v4 vs v5 | Use **v5.x** for a non-Tasks install. v5 dropped the `coder_ai_task` wiring that was built into the module — that is irrelevant for this milestone. v5 is the maintained release. v4 is only needed if you want the module itself to wire `coder_ai_task`; since Tasks are deferred to a later milestone, v5 is correct. |
 | Downloads | 920,458 (registry signal, as of research date) |
 
-**Why 5.2.0 and not latest:** Pin the exact version for reproducibility. 5.2.0 is the current published release confirmed in the GitHub registry repo (`registry/coder/modules/claude-code/`). The version constraint `"5.2.0"` prevents silent drift.
+**Why 5.5.3 and not latest:** Pin the exact version for reproducibility. 5.5.3 is the current published release as of 2026-12-19 (bumped from 5.2.0 in quick-261219-pj0; 5.5.3 only adds optional inputs and keeps `pre_install_script`). The version constraint `"5.5.3"` prevents silent drift.
 
 ### No new providers needed
 
-The existing `coder/coder ~> 2.18` and `kreuzwerker/docker ~> 4.4` providers satisfy all v1.1 requirements. No version bumps required.
+The `coder/coder ~> 2.20` and `kreuzwerker/docker ~> 4.7` providers (bumped from `~> 2.18` / `~> 4.4` in quick-261219-pj0) satisfy all v1.1 requirements.
 
 ---
 
 ## coder/claude-code Module: Variable Reference
 
-Full variable inventory for `5.2.0`, extracted from `main.tf` in the registry:
+Full variable inventory for `5.2.0` (5.5.3 only adds optional inputs; none removed), extracted from `main.tf` in the registry:
 
 | Variable | Type | Default | Notes for v1.1 |
 |----------|------|---------|----------------|
@@ -57,7 +57,7 @@ Full variable inventory for `5.2.0`, extracted from `main.tf` in the registry:
 module "claude-code" {
   count   = data.coder_workspace.me.start_count
   source  = "registry.coder.com/coder/claude-code/coder"
-  version = "5.2.0"
+  version = "5.5.3"
 
   agent_id             = coder_agent.main.id
   install_claude_code  = true
@@ -204,7 +204,7 @@ It mounts a named Docker volume at `~/.claude` (directory, not file). The v1.1 C
 
 | Category | Recommended | Alternative | Why Not |
 |----------|-------------|-------------|---------|
-| Module version | `coder/claude-code 5.2.0` | `4.x` | v4 is only needed for `coder_ai_task` module integration, which is deferred. v5 is the current maintained release |
+| Module version | `coder/claude-code 5.5.3` | `4.x` | v4 was only needed for `coder_ai_task` module integration; Coder Tasks were removed from the server in v2.38. v5 is the current maintained release |
 | Auth method | Interactive OAuth login (empty `anthropic_api_key`) | `anthropic_api_key` via env | Subscription login requires no operator secret management; API key requires `.env` variable and billing via Console |
 | Config sharing method | Named Docker volume at `~/.claude` + `CLAUDE_CONFIG_DIR` | Bind mount of host `~/.claude` | Bind mount exposes host filesystem to workspace containers; named volume is isolated and portable |
 | Volume naming key | `coder_workspace_owner.me.id` (UUID) | `coder_workspace_owner.me.name` (username) | Username is mutable; a rename would orphan the volume. UUID is immutable for the lifetime of the Coder user account |
@@ -218,7 +218,7 @@ It mounts a named Docker volume at `~/.claude` (directory, not file). The v1.1 C
 
 | Avoid | Why |
 |-------|-----|
-| `coder_ai_task` resource | Deferred to a later milestone; requires Coder server >= 2.28 (satisfied) but scope is wrong for v1.1 |
+| `coder_ai_task` resource | Deprecated in coder/coder provider 2.20; Coder Tasks were removed from the server in v2.38; not used by these templates |
 | `coder/claude-code` module `order` variable | Not a variable this module exposes (code-server and jetbrains-gateway expose `order`; claude-code does not create a `coder_app`) |
 | `managed_settings` variable | Enterprise policy feature; irrelevant for single-operator scaffold |
 | `enable_ai_gateway` variable | AI Gateway / proxy routing is out of scope for this milestone |
@@ -231,10 +231,10 @@ It mounts a named Docker volume at `~/.claude` (directory, not file). The v1.1 C
 
 | Component | Constraint | Satisfied by |
 |-----------|------------|-------------|
-| `coder/claude-code` module `5.2.0` | `coder/coder >= 2.12`, Terraform `>= 1.9` | `coder/coder ~> 2.18` and `required_version = ">= 1.9"` already in template |
-| `coder_workspace_owner.me.id` attribute | Available in `coder/coder >= 2.x` | `~> 2.18` satisfies |
+| `coder/claude-code` module `5.5.3` | `coder/coder >= 2.12`, Terraform `>= 1.9` | `coder/coder ~> 2.20` and `required_version = ">= 1.9"` already in template |
+| `coder_workspace_owner.me.id` attribute | Available in `coder/coder >= 2.x` | `~> 2.20` satisfies |
 | `CLAUDE_CONFIG_DIR` env var effect on credentials | Claude Code CLI (any current version) | Installed by the module; no version pin on the CLI binary needed for this behavior |
-| Docker multi-volume mount layering | `kreuzwerker/docker ~> 4.4` | Already in template |
+| Docker multi-volume mount layering | `kreuzwerker/docker ~> 4.7` | Already in template |
 
 ---
 

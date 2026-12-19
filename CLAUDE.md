@@ -74,19 +74,19 @@ A Docker Compose–based, production-ready scaffold for self-hosting [Coder](htt
 
 | Technology | Version / Tag | Purpose | Why Recommended |
 |------------|---------------|---------|-----------------|
-| `ghcr.io/coder/coder` | `v2.33.8` (stable) | Coder server | `v2.33.x` is the current "stable" track; enterprise-grade. `v2.34.x` is mainline (Coder explicitly warns enterprise customers without staging to prefer stable). Never use `:latest` in production — it prevents rollback and breaks reproducibility. |
-| `postgres` | `17` | Workspace metadata store | Coder minimum is Postgres 13; 17 is the current official Coder Docker Compose default and the latest major stable release. Pin the major (`postgres:17`) to get patch updates but not silent major upgrades. |
-| `kreuzwerker/docker` TF provider | `~> 4.4` | Provisions workspace containers | The canonical community-maintained Docker provider (HashiCorp transferred ownership). `4.4.0` released 2026-05-15. |
-| `coder/coder` TF provider | `~> 2.18` | Coder workspace resources | `2.18.0` is the latest release (2026-05-21). Provides `coder_agent`, `coder_app`, `coder_ai_task`, `coder_task` data source. Provider 2.x requires Coder server >= 2.18.0. |
+| `ghcr.io/coder/coder` | `v2.39.7` (stable) | Coder server | `v2.39.x` is the current "stable" track (stable since 2026-12-15); enterprise-grade. `v2.40.x` is mainline (Coder explicitly warns enterprise customers without staging to prefer stable). Never use `:latest` in production — it prevents rollback and breaks reproducibility. |
+| `postgres` | `17` | Workspace metadata store | Coder minimum is Postgres 13; 17 is the current official Coder Docker Compose default. Postgres 18 is the newest major, but a major upgrade needs a backup, a fresh data dir and a restore, so the scaffold deliberately stays on 17. Pin the major (`postgres:17`) to get patch updates but not silent major upgrades. |
+| `kreuzwerker/docker` TF provider | `~> 4.7` | Provisions workspace containers | The canonical community-maintained Docker provider (HashiCorp transferred ownership). `4.7.0` is the latest release. |
+| `coder/coder` TF provider | `~> 2.20` | Coder workspace resources | `2.20.0` is the latest release. Provides `coder_agent`, `coder_app`, `coder_script` and `coder_parameter`. `coder_ai_task` and the `coder_task` data source are deprecated, because Coder Tasks were removed from the server in v2.38. Provider 2.x requires Coder server >= 2.18.0. |
 | Terraform / OpenTofu | `>= 1.9` | Template execution engine | Coder's built-in provisioner daemon bundles a supported Terraform version. Templates using `coder/code-server` and `coder/claude-code` modules require `>= 1.9`. OpenTofu 1.x satisfies the same constraint; Coder server accepts both. |
 
 ### Coder Registry Modules
 
 | Module | Pinned Version | Purpose | Downloads (signal) |
 |--------|---------------|---------|-------------------|
-| `registry.coder.com/coder/code-server/coder` | `1.5.0` | VS Code (code-server) in browser | 3,085,088 — most-used editor module |
+| `registry.coder.com/coder/code-server/coder` | `1.6.0` | VS Code (code-server) in browser | 3,085,088 — most-used editor module |
 | `registry.coder.com/coder/jetbrains-gateway/coder` | `1.2.6` | JetBrains Gateway + IntelliJ button | 3,490,057 — most-used IDE module |
-| `registry.coder.com/coder/claude-code/coder` | `5.2.0` | Claude Code CLI install + auth | 920,458 — primary AI agent module |
+| `registry.coder.com/coder/claude-code/coder` | `5.5.3` | Claude Code CLI install + auth | 920,458 — primary AI agent module |
 
 ### Supporting Libraries / Tools
 
@@ -170,49 +170,49 @@ A Docker Compose–based, production-ready scaffold for self-hosting [Coder](htt
 
 | Category | Recommended | Alternative | Why Not |
 |----------|-------------|-------------|---------|
-| Coder image tag | Pinned version (`v2.33.8`) | `:latest` | `:latest` cannot be rolled back, drifts silently, breaks reproducibility in CI |
-| Coder release track | `v2.33.x` (stable) | `v2.34.x` (mainline) | Mainline releases are explicitly flagged by Coder as "not recommended for enterprise customers without a staging environment" |
+| Coder image tag | Pinned version (`v2.39.7`) | `:latest` | `:latest` cannot be rolled back, drifts silently, breaks reproducibility in CI |
+| Coder release track | `v2.39.x` (stable) | `v2.40.x` (mainline) | Mainline releases are explicitly flagged by Coder as "not recommended for enterprise customers without a staging environment" |
 | Postgres data | Host bind mount `./data/postgres` | Named Docker volume | Named volume is opaque on host; backup scripts need direct file system access or a helper container |
 | pg_dump format | Custom (`-Fc`) | Plain SQL (`-Fp`) | Plain SQL cannot be selectively restored, no built-in compression, slower for large DBs |
-| Docker provider | `kreuzwerker/docker ~> 4.4` | `hashicorp/docker` | HashiCorp archived their copy and officially transferred to kreuzwerker |
+| Docker provider | `kreuzwerker/docker ~> 4.7` | `hashicorp/docker` | HashiCorp archived their copy and officially transferred to kreuzwerker |
 | IDE module | `coder/jetbrains-gateway` | `coder/jetbrains` (Toolbox) | Gateway is the standard SSH-based remote development path; Toolbox module is heavier (manages local installations) |
-| Claude module version | `coder/claude-code 5.2.0` | `4.x` | Use 4.x only if you need built-in `coder_ai_task` wiring from the module; 5.x is the current maintained version |
+| Claude module version | `coder/claude-code 5.5.3` | `4.x` | 4.x only mattered for built-in `coder_ai_task` wiring; Coder Tasks were removed in server v2.38, and 5.x is the maintained line |
 
 ## What NOT to Use
 
 | Avoid | Why | Use Instead |
 |-------|-----|-------------|
-| `ghcr.io/coder/coder:latest` | Non-reproducible; can't pin or roll back; upstream automation docs warn about this | `ghcr.io/coder/coder:v2.33.8` (or current stable) |
+| `ghcr.io/coder/coder:latest` | Non-reproducible; can't pin or roll back; upstream automation docs warn about this | `ghcr.io/coder/coder:v2.39.7` (or current stable) |
 | Named Docker volume for Postgres | Can't directly access data files from host for backup scripts | Bind mount `./data/postgres` with `chown 999:999` |
 | `docker-compose` (v1, hyphenated) | Python-based v1 CLI is deprecated since 2023; missing Compose spec features | `docker compose` (v2 plugin) |
 | Postgres < 13 | Not supported by Coder | `postgres:17` |
 | `hashicorp/docker` Terraform provider | Archived by HashiCorp | `kreuzwerker/docker` |
 | `CODER_ACCESS_URL=127.0.0.1` in production | Workspaces in non-Docker templates cannot reach the server | A real IP or domain reachable from workspace containers |
 | Postgres exposed on host port in compose | Creates unnecessary attack surface; Coder server reaches it by Docker network name | Remove `ports:` from database service; use `database:5432` DSN |
-| `coder/claude-code` v5 for Coder Tasks | v5 dropped `coder_ai_task` integration; currently broken for Tasks use | Use `coder/claude-code 4.x` OR wire `coder_ai_task` directly (module-independent) |
+| Coder Tasks (`coder_ai_task` / `coder_task`) | Removed from the Coder server in v2.38; deprecated in coder/coder provider 2.20 | Plain `coder/claude-code` 5.x module, no Tasks wiring |
 
 ## Version Compatibility Matrix
 
 | Component | Constraint | Notes |
 |-----------|------------|-------|
-| Coder server `v2.33.x` | Terraform provider `coder/coder >= 2.18` requires server `>= 2.18` | v2.33 satisfies this |
-| `coder/code-server` module `1.5.0` | `coder/coder >= 2.5`, Terraform `>= 1.9` | |
+| Coder server `v2.39.x` | Terraform provider `coder/coder >= 2.18` requires server `>= 2.18` | v2.39 satisfies this |
+| `coder/code-server` module `1.6.0` | `coder/coder >= 2.5`, Terraform `>= 1.9` | |
 | `coder/jetbrains-gateway` module `1.2.6` | `coder/coder >= 2.5`, Terraform `>= 1.0` | Broader Terraform constraint |
-| `coder/claude-code` module `5.2.0` | `coder/coder >= 2.12`, Terraform `>= 1.9` | |
-| `coder_ai_task` resource | Coder server `>= 2.28` for `enabled`/`prompt` fields | v2.33 satisfies this |
+| `coder/claude-code` module `5.5.3` | `coder/coder >= 2.12`, Terraform `>= 1.9` | |
+| `coder_ai_task` resource | Deprecated in provider 2.20; Coder Tasks were removed in server v2.38 | These templates do not use it |
 | Postgres bind mount | UID 999 ownership on host path | Pre-create directory with `sudo chown -R 999:999` |
-| `kreuzwerker/docker` `4.4.0` | Terraform `>= 1.0` | |
+| `kreuzwerker/docker` `4.7.0` | Terraform `>= 1.0` | |
 
 ## Sources
 
-- **GitHub Releases API** — `github.com/coder/coder` releases, `github.com/coder/terraform-provider-coder` releases, `github.com/kreuzwerker/terraform-provider-docker` releases — HIGH confidence (direct API, confirmed 2026-06-16)
-- **Coder Registry API** — `registry.coder.com/api/modules` — module versions, variables, and source for `coder/claude-code 5.2.0`, `coder/code-server 1.5.0`, `coder/jetbrains-gateway 1.2.6`, `coder/mux 1.4.3` — HIGH confidence
+- **GitHub Releases API** — `github.com/coder/coder` releases, `github.com/coder/terraform-provider-coder` releases, `github.com/kreuzwerker/terraform-provider-docker` releases — HIGH confidence (direct API, confirmed 2026-12-19)
+- **Coder Registry API** — `registry.coder.com/api/modules` — module versions, variables, and source for `coder/claude-code 5.5.3`, `coder/code-server 1.6.0`, `coder/jetbrains-gateway 1.2.6`, `coder/mux 1.4.3` — HIGH confidence
 - **Context7 / `coder/terraform-provider-coder`** — `coder_agent`, `coder_app`, `coder_ai_task`, `coder_task` data source schema — HIGH confidence
 - **coder.com/docs/install/docker** — Baseline compose file, environment variable documentation — HIGH confidence
 - **coder.com/docs/ai-coder/mcp-server** — `coder exp mcp server` behavior, remote HTTP experiment flags — MEDIUM confidence (experimental feature, subject to change)
 - **coder.com/docs/ai-coder/tasks** — Coder Tasks architecture, `coder_ai_task` requirement — HIGH confidence
 - **docker-library/postgres GitHub issues #1010, #26** — UID 999 bind mount permissions pattern — HIGH confidence (well-established Docker community knowledge)
-- **Coder release notes** — Stable (`v2.33.x`) vs mainline (`v2.34.x`) track distinction — HIGH confidence
+- **Coder release notes** — Stable (`v2.39.x`) vs mainline (`v2.40.x`) track distinction — HIGH confidence
 
 <!-- GSD:stack-end -->
 
