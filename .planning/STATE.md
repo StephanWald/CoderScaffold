@@ -3,10 +3,10 @@ gsd_state_version: "1.0"
 milestone: v1.1
 status: Awaiting next milestone
 stopped_at: Phase 04 marked complete (UAT 4/5 live-passed, owner-isolation acknowledged gate). Milestone v1.1 100% complete.
-last_updated: "2026-12-20T09:52:00.833Z"
+last_updated: "2026-12-20T11:48:27.822Z"
 last_activity: 2026-12-20
 last_activity_desc: "Completed quick task 261030-94f: tmux auto-attach limited to the Coder browser web terminal (SSH_TTY unset + parent comm coder); coder ssh / herdr / IDE shells bare; CODER_TMUX_AUTOATTACH override; README + herdr note; 9 Dockerfiles (7 public + 2 CoderPrivate). Commits 28e36b2, ac3f9cc, CoderPrivate 6bef074 (rebased from 31e2bfa)."
-state_head: 510d9dc6b968cdb67c9917d6053804a23781e612
+state_head: 9938229e17b725c568a5e885e46bcbbd87e6cec4
 progress:
   total_phases: 0
   completed_phases: 0
@@ -200,6 +200,7 @@ None. All planned work for milestone v1.1 is complete.
 | 261220-a1u | Opt-in workspace backup to S3 (write-only IAM, Object Lock, age) + WIP auto-push to refs/wip | 2026-12-20 | 682b8a9 | [261220-a1u-opt-in-workspace-backup-to-s3-write-only](./quick/261220-a1u-opt-in-workspace-backup-to-s3-write-only/) |
 | 261220-dgr | Configurable CODER_DATA_DIR + data-volume host partitioning docs + check-host.sh | 2026-12-20 | e55f214 | [261220-dgr-configurable-coder-data-dir-data-volume-](./quick/261220-dgr-configurable-coder-data-dir-data-volume-/) |
 | 261220-ern | Production Caddy reverse proxy (LE wildcard via Route53 DNS-01) + OIDC scopes/telemetry/password-auth config fixes | 2026-12-20 | 510d9dc | [261220-ern-production-caddy-reverse-proxy-le-wildca](./quick/261220-ern-production-caddy-reverse-proxy-le-wildca/) |
+| 72 | Configurable default GitHub login + OIDC button label/icon; buildx >= 0.17 README note (fast, 9938229) | 2026-12-20 | 9938229 | — |
 
 ## Deferred Items
 
