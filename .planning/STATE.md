@@ -3,10 +3,10 @@ gsd_state_version: "1.0"
 milestone: v1.1
 status: Awaiting next milestone
 stopped_at: Phase 04 marked complete (UAT 4/5 live-passed, owner-isolation acknowledged gate). Milestone v1.1 100% complete.
-last_updated: "2026-12-20T15:46:17.788Z"
+last_updated: "2026-12-20T16:46:31.185Z"
 last_activity: 2026-12-20
 last_activity_desc: "Completed quick task 261030-94f: tmux auto-attach limited to the Coder browser web terminal (SSH_TTY unset + parent comm coder); coder ssh / herdr / IDE shells bare; CODER_TMUX_AUTOATTACH override; README + herdr note; 9 Dockerfiles (7 public + 2 CoderPrivate). Commits 28e36b2, ac3f9cc, CoderPrivate 6bef074 (rebased from 31e2bfa)."
-state_head: efdf91b6d546fe5172e86ecf4193fcd571b3b949
+state_head: f4cd8bd4bc43300fa0e89fa354598aaff17b2488
 progress:
   total_phases: 0
   completed_phases: 0
@@ -202,6 +202,7 @@ None. All planned work for milestone v1.1 is complete.
 | 261220-ern | Production Caddy reverse proxy (LE wildcard via Route53 DNS-01) + OIDC scopes/telemetry/password-auth config fixes | 2026-12-20 | 510d9dc | [261220-ern-production-caddy-reverse-proxy-le-wildca](./quick/261220-ern-production-caddy-reverse-proxy-le-wildca/) |
 | 72 | Configurable default GitHub login + OIDC button label/icon; buildx >= 0.17 README note (fast, 9938229) | 2026-12-20 | 9938229 | — |
 | 73 | BLS example port 27000 in .env.example and bbj-services docs (fast, efdf91b) | 2026-12-20 | efdf91b | — |
+| 74 | webforJ MCP URL -> https://mcp.webforj.com/mcp in all templates (fast, f4cd8bd) | 2026-12-20 | f4cd8bd | — |
 
 ## Deferred Items
 
