@@ -1,0 +1,61 @@
+# Production reverse proxy: Caddy + Let's Encrypt wildcard certificate (Route 53 DNS-01).
+#
+# This is a Compose MERGE file layered on compose.yaml; the quickstart does not use it.
+# Activate it either way:
+#   - in .env:  COMPOSE_FILE=compose.yaml:compose.caddy.yaml
+#     (Compose reads COMPOSE_FILE from the project .env, so the scripts in scripts/
+#      pick it up too), or
+#   - explicitly: docker compose -f compose.yaml -f compose.caddy.yaml up -d --build
+#
+# Needs Docker Compose v2.24.4+ for the `!override` tag below (that release fixed
+# multi-file merge handling in the bundled compose-go; the Docker merge docs do not
+# state a minimum version).
+#
+# Setup, DNS, security group, IAM policy and verification: README, "Production: Caddy
+# reverse proxy (Let's Encrypt wildcard)".
+
+services:
+  coder:
+    # Plain HTTP on 7080 must not be reachable from the internet, where it would
+    # bypass TLS. `!override` REPLACES the base "7080:7080" list instead of merging
+    # into it. Caddy reaches coder over the Compose network (coder:7080), and
+    # host-local `curl http://127.0.0.1:7080/healthz` still works.
+    # The image reference is deliberately NOT touched here.
+    ports: !override
+      - "127.0.0.1:7080:7080"
+
+  caddy:
+    build: ./proxy/caddy
+    image: coder-caddy:2.11.9-route53
+    # Local-only image: without this, `docker compose pull` fails with "pull access
+    # denied" for it. With it, pull reports "Skipped" and `up -d` rebuilds from cache,
+    # so Caddyfile edits apply on a plain `docker compose up -d`.
+    pull_policy: build
+    restart: unless-stopped
+    ports:
+      # 80 serves the HTTP to HTTPS redirect; ACME uses DNS-01, so 80 is not needed
+      # for issuance. 443/udp is HTTP/3 and optional in the security group.
+      - "80:80"
+      - "443:443"
+      - "443:443/udp"
+    environment:
+      CODER_DOMAIN: "${CODER_DOMAIN:?set CODER_DOMAIN in .env (bare host of CODER_ACCESS_URL, e.g. coder.example.com)}"
+      CADDY_ACME_EMAIL: "${CADDY_ACME_EMAIL:?set CADDY_ACME_EMAIL in .env (Let's Encrypt contact address)}"
+      # The AWS_* names exist only inside this container, which avoids collisions with
+      # BACKUP_AWS_* and with host tooling. Read by the route53 plugin via the AWS SDK
+      # default credential chain, so the keys never enter Caddy's saved JSON config.
+      AWS_ACCESS_KEY_ID: "${CADDY_ROUTE53_ACCESS_KEY_ID:?set CADDY_ROUTE53_ACCESS_KEY_ID in .env (Route 53 IAM user key)}"
+      AWS_SECRET_ACCESS_KEY: "${CADDY_ROUTE53_SECRET_ACCESS_KEY:?set CADDY_ROUTE53_SECRET_ACCESS_KEY in .env (Route 53 IAM user secret)}"
+      # Route 53 is global and us-east-1 is the plugin default.
+      AWS_REGION: "${CADDY_ROUTE53_REGION:-us-east-1}"
+    volumes:
+      # Certificates + ACME account. Do NOT delete: Let's Encrypt rate limits apply.
+      - caddy_data:/data
+      - caddy_config:/config
+    depends_on:
+      coder:
+        condition: service_healthy
+
+volumes:
+  caddy_data:
+  caddy_config:

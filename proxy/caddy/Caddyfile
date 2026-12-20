@@ -1,0 +1,39 @@
+# Caddy: TLS termination + reverse proxy for Coder (apex + wildcard apps domain).
+#
+# Environment variables read (set by compose.caddy.yaml from .env):
+#   CODER_DOMAIN       bare host, no scheme (e.g. coder.example.com); the wildcard
+#                      *.CODER_DOMAIN is served by the same certificate
+#   CADDY_ACME_EMAIL   Let's Encrypt account / expiry contact
+#
+# Route 53 credentials are NOT referenced here. They come only from
+# AWS_ACCESS_KEY_ID / AWS_SECRET_ACCESS_KEY / AWS_REGION in the container
+# environment (compose.caddy.yaml), which the route53 plugin reads through the AWS
+# SDK default credential chain. {$VAR} placeholders are substituted when the
+# Caddyfile is adapted, and Caddy persists the adapted JSON to
+# /config/caddy/autosave.json, so a key placed here would be written to disk.
+# Env-only credentials never enter the config.
+#
+# Edits apply on `docker compose up -d` (the image is rebuilt from cache).
+{
+	email {$CADDY_ACME_EMAIL}
+}
+
+{$CODER_DOMAIN}, *.{$CODER_DOMAIN} {
+	# One certificate for the apex and the wildcard, issued via DNS-01 on Route 53.
+	# HTTP (:80) to HTTPS redirects are automatic.
+	tls {
+		dns route53
+	}
+
+	# No header directives are needed. Per the Caddy reverse_proxy docs, Caddy
+	# passes incoming headers (including Host) through unchanged and sets
+	# X-Forwarded-For, X-Forwarded-Proto and X-Forwarded-Host itself; it also
+	# performs WebSocket HTTP upgrades. flush_interval -1 disables response
+	# buffering and flushes after every write, which keeps terminals and log
+	# streams live. Coder's official Caddy tutorial
+	# (https://coder.com/docs/tutorials/reverse-proxy-caddy) uses the same plain
+	# reverse_proxy to coder:7080.
+	reverse_proxy coder:7080 {
+		flush_interval -1
+	}
+}
