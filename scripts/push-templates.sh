@@ -4,6 +4,7 @@
 # Usage: ./scripts/push-templates.sh
 #
 # Reads CODER_ACCESS_URL and CODER_SESSION_TOKEN from .env (if present).
+# The BBj asset folder is BBJ_ASSETS_PATH, or else CODER_DATA_DIR/bbj-assets, or else ./bbj-assets.
 # If an active Coder session is already detected via `coder whoami`, login is skipped.
 # If not authenticated, the script runs `coder login` using CODER_ACCESS_URL (url, optional)
 # and CODER_SESSION_TOKEN (--token, optional). When no token is set, login requires a TTY
@@ -117,7 +118,7 @@ fi
 
 # ---------------------------------------------------------------------------
 # Dockerfile asset staging — copy templates/bbj-services/Dockerfile into
-# ${BBJ_ASSETS_PATH}/Dockerfile so every push refreshes the staged copy.
+# the BBj asset folder (see ASSETS below) so every push refreshes the staged copy.
 #
 # WHY THIS IS NECESSARY:
 # The bbj-services workspace image is docker-built with var.bbj_context_path
@@ -133,18 +134,24 @@ fi
 #
 # Warn-and-continue philosophy: unlike the private script (which blocks on
 # missing assets), this public script must never block pushes of the non-BBj
-# templates due to a missing/unconfigured BBJ_ASSETS_PATH. All conditions below
+# templates due to a missing/unwritable BBj asset folder. All conditions below
 # emit a WARN and continue.
+#
+# The folder is derived exactly like compose.yaml's bind source:
+# BBJ_ASSETS_PATH, then CODER_DATA_DIR/bbj-assets, then ./bbj-assets. Relative
+# values resolve against the repo root because this script has already cd'ed to
+# PROJECT_ROOT, just as compose resolves them against the compose.yaml directory.
 # ---------------------------------------------------------------------------
-ASSETS="${BBJ_ASSETS_PATH:-}"
-if [[ -z "${ASSETS}" ]]; then
-  echo "WARN: BBJ_ASSETS_PATH is not set in .env — skipping Dockerfile asset staging for bbj-services (the staged Dockerfile in the asset folder will not be refreshed)." >&2
-elif [[ ! -d "${ASSETS}" ]]; then
-  echo "WARN: BBJ_ASSETS_PATH (${ASSETS}) does not exist — skipping Dockerfile asset staging." >&2
+ASSETS="${BBJ_ASSETS_PATH:-${CODER_DATA_DIR:-.}/bbj-assets}"
+if [[ ! -d "${ASSETS}" ]]; then
+  echo "WARN: BBj asset folder (${ASSETS}) does not exist — skipping Dockerfile asset staging. Set BBJ_ASSETS_PATH or CODER_DATA_DIR to point it elsewhere." >&2
+elif [[ ! -w "${ASSETS}" ]]; then
+  echo "WARN: BBj asset folder (${ASSETS}) is not writable — skipping Dockerfile asset staging (fix the ownership, or set BBJ_ASSETS_PATH or CODER_DATA_DIR to another folder)." >&2
 elif [[ ! -f "${PROJECT_ROOT}/templates/bbj-services/Dockerfile" ]]; then
   echo "WARN: templates/bbj-services/Dockerfile not found — skipping Dockerfile asset staging." >&2
+elif ! cp "${PROJECT_ROOT}/templates/bbj-services/Dockerfile" "${ASSETS}/Dockerfile"; then
+  echo "WARN: could not copy templates/bbj-services/Dockerfile to ${ASSETS}/Dockerfile — skipping Dockerfile asset staging." >&2
 else
-  cp "${PROJECT_ROOT}/templates/bbj-services/Dockerfile" "${ASSETS}/Dockerfile"
   echo "Staged templates/bbj-services/Dockerfile -> ${ASSETS}/Dockerfile"
   # Informational prereq check — never blocking (certificate.bls and playback.properties
   # are operator-supplied; this script does not stage them).
@@ -166,16 +173,17 @@ fi
 # The sanctioned fix is to snapshot the jar list into a JSON file at push time.
 #
 # Logic:
-#   1. Build a sorted JSON array of the basenames of ${BBJ_ASSETS_PATH}/*.jar
+#   1. Build a sorted JSON array of the basenames of <BBj asset folder>/*.jar
 #      using plain bash (no jq).
 #   2. For each template dir whose main.tf contains the literal token "jars.json",
 #      write ${dir}jars.json with that array.
-#   3. If BBJ_ASSETS_PATH is unset/empty or has no *.jar files: warn, remove any
+#   3. If the BBj asset folder is missing or has no *.jar files: warn, remove any
 #      stale jars.json from matching template dirs (so the template falls back to
 #      fileset()), and DO NOT block the push.
 # ---------------------------------------------------------------------------
 _generate_jars_json() {
-  local assets="${BBJ_ASSETS_PATH:-}"
+  # Same expression as ASSETS above (mirrors compose.yaml's bind source).
+  local assets="${BBJ_ASSETS_PATH:-${CODER_DATA_DIR:-.}/bbj-assets}"
   local jars_count=0
   local generated_count=0
 
@@ -195,7 +203,7 @@ _generate_jars_json() {
   # Build the JSON array using plain bash (no jq)
   # Nullglob-safe: collect into an array, guard against empty glob expansion
   local jar_names=()
-  if [[ -n "${assets}" && -d "${assets}" ]]; then
+  if [[ -d "${assets}" ]]; then
     for _jar in "${assets}"/*.jar; do
       [[ -f "${_jar}" ]] && jar_names+=("$(basename "${_jar}")")
     done
@@ -232,12 +240,10 @@ _generate_jars_json() {
     done
   else
     # No jars — warn and remove any stale jars.json
-    if [[ -z "${assets}" ]]; then
-      echo "WARN: BBJ_ASSETS_PATH is not set in .env — skipping jars.json generation; the dynamic-parameters form will degrade to free-text for bbj_installer." >&2
-    elif [[ ! -d "${assets}" ]]; then
-      echo "WARN: BBJ_ASSETS_PATH (${assets}) does not exist — skipping jars.json generation." >&2
+    if [[ ! -d "${assets}" ]]; then
+      echo "WARN: BBj asset folder (${assets}) does not exist — skipping jars.json generation; the dynamic-parameters form will degrade to free-text for bbj_installer. Set BBJ_ASSETS_PATH or CODER_DATA_DIR to point it elsewhere." >&2
     else
-      echo "WARN: BBJ_ASSETS_PATH (${assets}) contains no *.jar files — skipping jars.json generation." >&2
+      echo "WARN: BBj asset folder (${assets}) contains no *.jar files — skipping jars.json generation. Set BBJ_ASSETS_PATH or CODER_DATA_DIR to point it elsewhere." >&2
     fi
     for _dir in "${matching_dirs[@]}"; do
       local tname

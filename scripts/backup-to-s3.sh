@@ -24,7 +24,11 @@
 #              (one or more space-separated age1... PUBLIC keys), and
 #              BACKUP_AWS_ACCESS_KEY_ID + BACKUP_AWS_SECRET_ACCESS_KEY unless
 #              BACKUP_AWS_USE_INSTANCE_ROLE=true
-#   Optional:  BACKUP_S3_ENDPOINT_URL        S3-compatible endpoint (tests, MinIO)
+#   Optional:  CODER_DATA_DIR                host data location (default: the repo root). Sets the
+#                                            backups dir <CODER_DATA_DIR>/backups, the staging default
+#                                            and the lock location. Inherited by backup.sh, so the DB
+#                                            dump and BACKUP_KEEP_LOCAL_DUMP follow it too.
+#              BACKUP_S3_ENDPOINT_URL        S3-compatible endpoint (tests, MinIO)
 #              BACKUP_DOCKER_NETWORK         attach the aws-cli container to this network
 #              BACKUP_INCLUDE_DB             default true
 #              BACKUP_KEEP_LOCAL_DUMP        default false: delete the plaintext dump this run
@@ -32,7 +36,8 @@
 #              BACKUP_VOLUME_NAME_REGEX      default ^coder-<uuid>-home$ (applied to volume
 #                                            names BEFORE any inspect or helper run)
 #              BACKUP_SINGLE_PUT_MAX_BYTES   default 5368709120 (5 GiB; larger files go multipart)
-#              BACKUP_STAGING_DIR            default ${PROJECT_ROOT}/backups/s3-staging
+#              BACKUP_STAGING_DIR            default ${CODER_DATA_DIR}/backups/s3-staging
+#                                            (CODER_DATA_DIR defaults to the repo root)
 #              BACKUP_AWS_CLI_IMAGE          default amazon/aws-cli:2.44.5
 #
 # Exit codes:
@@ -106,7 +111,21 @@ KEEP_LOCAL_DUMP="${BACKUP_KEEP_LOCAL_DUMP:-false}"
 DEFAULT_VOLUME_RE='^coder-[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}-home$'
 VOLUME_RE="${BACKUP_VOLUME_NAME_REGEX:-${DEFAULT_VOLUME_RE}}"
 SINGLE_PUT_MAX="${BACKUP_SINGLE_PUT_MAX_BYTES:-5368709120}"
-STAGING_BASE="${BACKUP_STAGING_DIR:-${PROJECT_ROOT}/backups/s3-staging}"
+
+# CODER_DATA_DIR resolution (keep identical in backup.sh, backup-to-s3.sh, check-host.sh)
+#   unset, empty, "." or "./" -> the repo root (today's behaviour, paths unchanged)
+#   absolute path             -> that path (one trailing "/" removed; "/" stays "/")
+#   relative path             -> repo root + path (matches how compose resolves bind sources)
+_dd="${CODER_DATA_DIR:-}"
+case "${_dd}" in
+  ""|"."|"./") DATA_DIR="${PROJECT_ROOT}" ;;
+  "/")         DATA_DIR="/" ;;
+  /*)          DATA_DIR="${_dd%/}" ;;
+  *)           _dd="${_dd#./}"; DATA_DIR="${PROJECT_ROOT}/${_dd%/}" ;;
+esac
+BACKUP_DIR="${DATA_DIR%/}/backups"
+
+STAGING_BASE="${BACKUP_STAGING_DIR:-${BACKUP_DIR}/s3-staging}"
 AWS_CLI_IMAGE="${BACKUP_AWS_CLI_IMAGE:-amazon/aws-cli:2.44.5}"
 
 [[ "${BUCKET}" =~ ^[a-z0-9][a-z0-9.-]{1,61}[a-z0-9]$ ]] || die_cfg "BACKUP_S3_BUCKET missing or not a valid bucket name"
@@ -133,14 +152,15 @@ fi
 [[ "${AWS_CLI_IMAGE}" =~ ^[A-Za-z0-9][A-Za-z0-9._/:@-]*$ ]] || die_cfg "BACKUP_AWS_CLI_IMAGE is not a valid image reference"
 # A regex that fails to compile returns status 2 from [[ =~ ]].
 _rc=0
+# shellcheck disable=SC2319  # the status of this [[ =~ ]] test is intended: 2 means the regex failed to compile
 [[ "x" =~ ${VOLUME_RE} ]] || _rc=$?
 [[ "${_rc}" -le 1 ]] || die_cfg "BACKUP_VOLUME_NAME_REGEX is not a valid extended regex"
 case "${STAGING_BASE}" in
   /*) ;;
   *) STAGING_BASE="${PROJECT_ROOT}/${STAGING_BASE}" ;;
 esac
-case "${STAGING_BASE}${PROJECT_ROOT}" in
-  *:* | *$'\n'*) die_cfg "staging dir / project path must not contain ':' or newlines (docker -v syntax)" ;;
+case "${STAGING_BASE}${BACKUP_DIR}${PROJECT_ROOT}" in
+  *:* | *$'\n'*) die_cfg "staging dir / backups dir / project path must not contain ':' or newlines (docker -v syntax)" ;;
 esac
 
 RUN_ID="$(date -u +%Y-%m-%dT%H%M%SZ)"
@@ -162,12 +182,11 @@ N_ITEMS=0
 N_FAIL=0
 SKIPPED_UNMARKED=0
 USED_NAMES=""
-LOCK_DIR="${PROJECT_ROOT}/backups/.backup-to-s3.lock"
+LOCK_DIR="${BACKUP_DIR}/.backup-to-s3.lock"
 LOCK_HELD=false
 STAGE_CREATED=false
 DB_DUMP_PATH=""
 DB_ITEM_INDEX=-1
-FINAL_STATUS="failed"
 
 # JSON string escaper (strips control characters, escapes \ and ")
 jesc() {
@@ -235,7 +254,7 @@ if ! docker info >/dev/null 2>&1; then
   exit 3
 fi
 
-mkdir -p "${PROJECT_ROOT}/backups" || exit 3
+mkdir -p "${BACKUP_DIR}" || exit 3
 if ! mkdir "${LOCK_DIR}" 2>/dev/null; then
   old_pid="$(cat "${LOCK_DIR}/pid" 2>/dev/null || true)"
   if [[ -n "${old_pid}" ]] && kill -0 "${old_pid}" 2>/dev/null; then
@@ -354,7 +373,7 @@ do_db() {
 # Step e: marked home volumes
 # ---------------------------------------------------------------------------
 do_workspaces() {
-  local vols vol rc labels owner wsname wsid name base err status warn
+  local vols vol rc labels owner wsname wsid name err status warn
   if ! vols="$(docker volume ls -q --filter label=coder.workspace_id 2>/dev/null)"; then
     record_failure workspaces list "docker volume ls failed"
     return 0

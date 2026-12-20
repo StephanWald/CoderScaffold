@@ -3,6 +3,7 @@
 #
 # Usage: ./scripts/restore.sh <dump-file>
 # Example: ./scripts/restore.sh ./backups/coder-20260617-120000.dump
+# Dumps live in ./backups/ by default, or in $CODER_DATA_DIR/backups/ when CODER_DATA_DIR is set.
 #
 # DESTRUCTIVE: --clean drops all existing objects in the target database before
 # recreating them from the dump. Verify you are targeting the correct stack/DB
@@ -33,7 +34,7 @@ PROJECT_ROOT="$(cd "${SCRIPT_DIR}/.." && pwd)"
 # ---------------------------------------------------------------------------
 if [[ $# -lt 1 ]]; then
   echo "Usage: $0 <dump-file>" >&2
-  echo "Example: $0 ./backups/coder-20260617-120000.dump" >&2
+  echo "Example: $0 ./backups/coder-20260617-120000.dump   (or \$CODER_DATA_DIR/backups/... when CODER_DATA_DIR is set)" >&2
   exit 1
 fi
 
