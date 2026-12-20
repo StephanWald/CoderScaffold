@@ -390,8 +390,362 @@ in cron jobs or monitoring scripts. When calling from cron, use absolute paths:
 0 2 * * * /opt/coder/scripts/backup.sh >> /var/log/coder-backup.log 2>&1
 ```
 
-**Backup retention/pruning** is out of scope for v1 — operators prune `./backups/` manually
-or via a separate cleanup job (deferred to QOL-02 in v2).
+**Backup retention/pruning** of the local `./backups/` directory is out of scope — operators
+prune it manually or via a separate cleanup job (deferred to QOL-02 in v2). Off-site copies in S3
+expire through the bucket lifecycle rule described under
+[Off-site backups to S3](#off-site-backups-to-s3-opt-in-workspaces).
+
+### Off-site backups to S3 (opt-in workspaces)
+
+`scripts/backup-to-s3.sh` copies the Coder database and the home volumes of workspaces that
+**opted in** to an S3 bucket, encrypted on the host with [age](https://age-encryption.org) so that
+neither the host nor S3 can read them. The upload credential can only **put** objects: it can never
+list, download or delete them, and S3 Object Lock keeps every object for 7 days. A compromised
+Coder host therefore cannot read or destroy the off-site backups.
+
+#### Backup policy
+
+- **Workspaces are disposable.** The default is to rebuild a workspace from its template plus
+  Git. Push your work; do not rely on a workspace home as the system of record.
+- **The Coder database is always included** (`BACKUP_INCLUDE_DB`, default `true`). It cannot be
+  rebuilt from a template.
+- **A workspace home is included only when its owner opts in**, using the "Include this
+  workspace's home in backups" parameter (`backup_home`, default off). It writes the marker file
+  `~/.coder-backup` at every workspace start (and removes it when the parameter is off). The
+  script backs up only home volumes that hold the marker. See
+  [Workspace backups and WIP auto-save](#workspace-backups-and-wip-auto-save).
+- **Always skipped inside an opted-in home:** `node_modules`, `.npm`, `.m2/repository`,
+  `.gradle/caches`, `target`, `build`, `dist`, `.venv`, `__pycache__`, `.pub-cache`, `.dart_tool`,
+  `.cache`, and local database data directories (`pgdata`, `.pgdata`, `postgres-data`,
+  `mysql-data`). Users can add GNU tar exclude patterns, one per line, to `~/.backupignore`.
+- **Never backed up:** un-opted workspaces, the shared per-owner `-claude` volume, Docker images,
+  and the Git repositories themselves (they live on their remotes). Unpushed Git work is covered
+  by the WIP auto-save, not by this script.
+
+#### S3 layout and manifest-last
+
+Every run creates one folder, `s3://BUCKET/HOST_ID/RUN_ID/` (`RUN_ID` is the UTC time,
+`2026-12-20T030000Z`):
+
+| Object | Content |
+|--------|---------|
+| `db.dump.age` | the `scripts/backup.sh` dump (pg_dump `-Fc`), age-encrypted |
+| `ws-OWNER-WORKSPACE.tar.gz.age` | one per opted-in home volume (numeric uid/gid kept), age-encrypted |
+| `manifest.json` | items with bytes and sha256, `skipped_unmarked` count, failures, script version |
+
+`manifest.json` is uploaded **last**. A folder without a manifest is an incomplete run (the host
+died, or the manifest upload failed); a folder with a manifest is complete, and the manifest lists
+every item that failed. Verify downloaded files against the sha256 values in the manifest.
+
+#### AWS setup (one time, as an AWS administrator)
+
+Set the variables once; every command below uses them. The JSON blocks contain the placeholders
+`BUCKET_NAME`, `HOST_ID` and `ACCOUNT_ID`; substitute them, for example with
+`sed "s/BUCKET_NAME/$BUCKET/g; s/HOST_ID/$HOST_ID/g; s/ACCOUNT_ID/$ACCOUNT_ID/g" in.json > out.json`.
+
+```bash
+export AWS_REGION=eu-central-1
+export BUCKET=my-coder-backups          # globally unique bucket name
+export HOST_ID=coder-prod-1             # one id per Coder host; becomes the S3 prefix
+export ACCOUNT_ID=123456789012
+```
+
+**1. Create the bucket with Object Lock** (this also enables versioning). In `us-east-1` omit
+`--create-bucket-configuration`.
+
+```bash
+aws s3api create-bucket --bucket "$BUCKET" --region "$AWS_REGION" \
+  --create-bucket-configuration LocationConstraint="$AWS_REGION" \
+  --object-lock-enabled-for-bucket
+```
+
+**2. Default retention: COMPLIANCE, 7 days.**
+
+> **Warning: COMPLIANCE mode cannot be undone.** Nobody, not even the AWS account root user, can
+> delete a locked object version or shorten its retention until the 7 days are over. If you are
+> experimenting, try `"Mode":"GOVERNANCE"` first and switch to COMPLIANCE once everything works.
+
+```bash
+aws s3api put-object-lock-configuration --bucket "$BUCKET" --object-lock-configuration \
+  '{"ObjectLockEnabled":"Enabled","Rule":{"DefaultRetention":{"Mode":"COMPLIANCE","Days":7}}}'
+```
+
+Default bucket retention applies to every new object version, so the writer does not need
+`s3:PutObjectRetention`. The script's uploads carry a SHA256 checksum, which Object Lock requires.
+
+**3. Block all public access.**
+
+```bash
+aws s3api put-public-access-block --bucket "$BUCKET" --public-access-block-configuration \
+  BlockPublicAcls=true,IgnorePublicAcls=true,BlockPublicPolicy=true,RestrictPublicBuckets=true
+```
+
+**4. Default encryption (SSE-S3).** This is a second layer under the client-side age encryption.
+
+```bash
+aws s3api put-bucket-encryption --bucket "$BUCKET" --server-side-encryption-configuration \
+  '{"Rules":[{"ApplyServerSideEncryptionByDefault":{"SSEAlgorithm":"AES256"}}]}'
+```
+
+**5. Lifecycle: expire old backups.** Object Lock blocks deletes for 7 days; after that, the rule
+expires current objects at 30 days, removes the noncurrent versions a day later, and aborts
+incomplete multipart uploads. The retention (7) must stay shorter than the expiration (30). A
+rule with `Expiration.Days` also removes the expired-object delete markers automatically, so one
+rule is enough. Adjust `Days` to your retention need; this replaces any cleanup script.
+
+<!-- a1u:lifecycle -->
+```json
+{
+  "Rules": [
+    {
+      "ID": "coder-backups-retention",
+      "Status": "Enabled",
+      "Filter": { "Prefix": "" },
+      "Expiration": { "Days": 30 },
+      "NoncurrentVersionExpiration": { "NoncurrentDays": 1 },
+      "AbortIncompleteMultipartUpload": { "DaysAfterInitiation": 1 }
+    }
+  ]
+}
+```
+
+```bash
+aws s3api put-bucket-lifecycle-configuration --bucket "$BUCKET" --lifecycle-configuration file://lifecycle.json
+```
+
+**6. Create the per-host write-only IAM user.** One user per Coder host, named
+`coder-backup-HOST_ID`. It may only create objects below its own `HOST_ID/` prefix. There is no
+`s3:ListBucket`, `s3:GetObject` or `s3:DeleteObject`, which is what makes the credential useless to
+an attacker who steals it from the host.
+
+<!-- a1u:policy:backup-writer -->
+```json
+{
+  "Version": "2012-10-17",
+  "Statement": [
+    {
+      "Sid": "CoderBackupWriteOnly",
+      "Effect": "Allow",
+      "Action": [
+        "s3:PutObject",
+        "s3:AbortMultipartUpload"
+      ],
+      "Resource": "arn:aws:s3:::BUCKET_NAME/HOST_ID/*"
+    }
+  ]
+}
+```
+
+```bash
+aws iam create-user --user-name "coder-backup-$HOST_ID"
+aws iam put-user-policy --user-name "coder-backup-$HOST_ID" \
+  --policy-name coder-backup-writer --policy-document file://writer-policy.json
+aws iam create-access-key --user-name "coder-backup-$HOST_ID"   # shown once
+```
+
+Put the access key into the host's `.env` (see the next steps) and run `chmod 600 .env`.
+
+**7. (Optional, recommended) Bucket policy.** Denies any non-TLS request, and denies everything
+except `PutObject` / `AbortMultipartUpload` to the `coder-backup-*` users even if someone later
+attaches a broader policy to them.
+
+<!-- a1u:policy:bucket -->
+```json
+{
+  "Version": "2012-10-17",
+  "Statement": [
+    {
+      "Sid": "DenyInsecureTransport",
+      "Effect": "Deny",
+      "Principal": "*",
+      "Action": "s3:*",
+      "Resource": [
+        "arn:aws:s3:::BUCKET_NAME",
+        "arn:aws:s3:::BUCKET_NAME/*"
+      ],
+      "Condition": { "Bool": { "aws:SecureTransport": "false" } }
+    },
+    {
+      "Sid": "BackupWritersMayOnlyUpload",
+      "Effect": "Deny",
+      "Principal": "*",
+      "NotAction": [
+        "s3:PutObject",
+        "s3:AbortMultipartUpload"
+      ],
+      "Resource": [
+        "arn:aws:s3:::BUCKET_NAME",
+        "arn:aws:s3:::BUCKET_NAME/*"
+      ],
+      "Condition": {
+        "ArnLike": { "aws:PrincipalArn": "arn:aws:iam::ACCOUNT_ID:user/coder-backup-*" }
+      }
+    }
+  ]
+}
+```
+
+```bash
+aws s3api put-bucket-policy --bucket "$BUCKET" --policy file://bucket-policy.json
+```
+
+**8. (Optional) Forbid overwriting.** The versioned, Object-Locked bucket already keeps every
+earlier version, so an overwrite is not destructive. If you also want overwrites rejected,
+add this statement to the bucket policy's `Statement` array. It denies a creation request that
+does not carry `If-None-Match`:
+
+<!-- a1u:policy:no-overwrite -->
+```json
+{
+  "Sid": "DenyOverwriteByBackupWriters",
+  "Effect": "Deny",
+  "Principal": "*",
+  "Action": "s3:PutObject",
+  "Resource": "arn:aws:s3:::BUCKET_NAME/*",
+  "Condition": {
+    "ArnLike": { "aws:PrincipalArn": "arn:aws:iam::ACCOUNT_ID:user/coder-backup-*" },
+    "Null": { "s3:if-none-match": "true" },
+    "Bool": { "s3:ObjectCreationOperation": "true" }
+  }
+}
+```
+
+Caveat: the script sends `If-None-Match: *` on every single `put-object` (all objects up to
+5 GiB). Larger files use multipart `aws s3 cp --no-overwrite`: the CLI's `CreateMultipartUpload`
+and `UploadPart` calls cannot carry the header (that is why the condition is combined with
+`s3:ObjectCreationOperation`), but `--no-overwrite` makes it send the header on the final
+`CompleteMultipartUpload`, without any list, head or get call (verified with a server-side trace
+against MinIO and `amazon/aws-cli:2.44.5`; not verified against real AWS). If the statement
+rejects your multipart uploads, remove it; the Object Lock and versioning protection stays.
+
+**9. The restore-admin identity.** Restores need list and read access that the writer must never
+have. Create a separate identity, for example the user `coder-restore-admin`, and keep it **off the
+Coder host** (use SSO or MFA, a laptop profile, or a break-glass role). Never name it
+`coder-backup-*`: the optional bucket policy denies that pattern everything but upload.
+
+<!-- a1u:policy:restore-admin -->
+```json
+{
+  "Version": "2012-10-17",
+  "Statement": [
+    {
+      "Sid": "ListBackups",
+      "Effect": "Allow",
+      "Action": [
+        "s3:ListBucket",
+        "s3:ListBucketVersions"
+      ],
+      "Resource": "arn:aws:s3:::BUCKET_NAME"
+    },
+    {
+      "Sid": "ReadBackups",
+      "Effect": "Allow",
+      "Action": [
+        "s3:GetObject",
+        "s3:GetObjectVersion"
+      ],
+      "Resource": "arn:aws:s3:::BUCKET_NAME/*"
+    }
+  ]
+}
+```
+
+**Alternative on EC2: an instance role instead of an access key.** Attach the writer policy to the
+instance's IAM role and set `BACKUP_AWS_USE_INSTANCE_ROLE=true` (no key in `.env`). The aws-cli
+container reaches the instance metadata service through Docker's bridge network, so set the
+instance's IMDSv2 `HttpPutResponseHopLimit` to at least 2
+(`aws ec2 modify-instance-metadata-options --instance-id i-... --http-put-response-hop-limit 2 --http-tokens required`).
+The caveat: any process on the host can then use the role, not only this script. The access-key
+variant has the same exposure to anyone who can read `.env`.
+
+#### age key handling
+
+Generate the key pair **off the Coder host** (your laptop):
+
+```bash
+age-keygen -o coder-backup.agekey      # prints the public key "age1..."
+```
+
+- Put only the **public** key (`age1...`) into `BACKUP_AGE_RECIPIENT` in the host's `.env`. The
+  script refuses a value that contains `AGE-SECRET-KEY`.
+- Keep the **private** key file in **two separate safe places**, for example a password manager and
+  an offline copy (encrypted USB stick, printed in a safe). **If the private key is lost, the
+  backups are unrecoverable.** The host cannot decrypt anything.
+- Several recipients are supported: separate the `age1...` keys with spaces, so more than one
+  administrator (or a recovery key) can decrypt.
+
+#### Configure and run
+
+In the host's `.env` (placeholders are in `.env.example`; keep the file `chmod 600`):
+
+```bash
+BACKUP_S3_BUCKET=my-coder-backups
+BACKUP_S3_REGION=eu-central-1
+BACKUP_HOST_ID=coder-prod-1
+BACKUP_AWS_ACCESS_KEY_ID=AKIA...
+BACKUP_AWS_SECRET_ACCESS_KEY=...
+BACKUP_AGE_RECIPIENT=age1...
+```
+
+```bash
+./scripts/backup-to-s3.sh --dry-run   # encrypts into backups/s3-staging/RUN_ID, uploads nothing
+./scripts/backup-to-s3.sh             # the real run
+```
+
+The script needs only `docker` on the host. On first use it builds a small local tools image
+(`coder-backup-tools:a1u-alpine3.25.1`: Alpine with `age` and GNU `tar`) and pulls
+`amazon/aws-cli:2.44.5`. Cron line (absolute paths, as for `backup.sh`):
+
+```bash
+0 3 * * * /opt/coder/scripts/backup-to-s3.sh >> /var/log/coder-backup-s3.log 2>&1
+```
+
+| Exit | Meaning |
+|------|---------|
+| 0 | everything uploaded |
+| 1 | at least one item failed; the others and the manifest were uploaded and the manifest lists the failures |
+| 2 | configuration or usage error, nothing attempted |
+| 3 | run-level failure: Docker or tools unavailable, another run holds the lock, or the manifest upload failed |
+
+The last stdout lines are `BACKUP_S3_RUN=s3://BUCKET/HOST_ID/RUN_ID/` and
+`BACKUP_S3_STATUS=ok|partial|failed|dry-run`. Alert on exit codes other than 0.
+
+#### Restore
+
+Use the restore-admin identity on any machine that has the age private key and Docker.
+
+**Database.** Download the run folder, verify it, decrypt, restore:
+
+```bash
+aws s3 cp --recursive "s3://$BUCKET/$HOST_ID/2026-12-20T030000Z/" ./run/
+cd run && sha256sum db.dump.age && grep -A8 '"db.dump.age"' manifest.json   # compare the sha256
+age -d -i ~/coder-backup.agekey -o db.dump db.dump.age
+cd .. && ./scripts/restore.sh ./run/db.dump       # DESTRUCTIVE, see "Restoring a backup"
+```
+
+**A workspace home.** Create (or stop) the target workspace so its volume exists, then find the
+volume by its workspace id and unpack into it:
+
+```bash
+docker volume ls --filter label=coder.workspace_id=WORKSPACE_ID     # -> coder-WORKSPACE_ID-home
+age -d -i ~/coder-backup.agekey ws-alice-myws.tar.gz.age \
+  | docker run --rm -i -v coder-WORKSPACE_ID-home:/dst alpine:3.25.1 \
+      tar -xzpf - --numeric-owner -C /dst
+```
+
+Then start the workspace. (`--numeric-owner` keeps the original uid/gid.)
+
+**WIP refs** are not in S3; see [Workspace backups and WIP auto-save](#workspace-backups-and-wip-auto-save).
+
+#### Caveats
+
+- Backups of running workspaces are **crash-consistent**, not application-consistent. A tar run
+  that sees files change while reading is recorded as `ok_with_warnings` in the manifest.
+- A workspace's `.casefold/project.img` (case-insensitive project filesystem image) is included as
+  a sparse file; stop the workspace first if you need a consistent copy of it.
+- The writer key can still upload junk below its own `HOST_ID/` prefix. This is bounded by the
+  prefix and the lifecycle rule, and it cannot read or remove anything.
+- The restore-admin user must not be named `coder-backup-*` (see step 9).
 
 ---
 
