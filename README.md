@@ -43,7 +43,231 @@ docker compose ps
 No `chown` or `mkdir` is required for the default configuration — Postgres data is stored in the
 cross-platform named volume `coder_pgdata`. See
 [Postgres storage](#postgres-storage-named-volume-vs-host-bind-mount) for details and for the
-optional host bind mount path (Linux).
+optional host bind mount path (Linux). Planning a new machine with a separate data volume? See
+[Partitioning a new host](#partitioning-a-new-host-separate-data-volume).
+
+---
+
+## Partitioning a new host (separate data volume)
+
+When you plan a new machine, keep the operating system on `/` and put all Coder data on one dedicated
+filesystem mounted at `/srv/coder`. The OS can then be reinstalled or resized without touching the data, the
+data volume can be snapshotted or grown on its own, and a full data disk cannot fill `/`. This section
+covers both halves of the job: Docker's own storage (where the named volumes, images and container layers
+live) and the `CODER_DATA_DIR` variable (the host folders this scaffold bind-mounts or writes).
+
+### What lives where
+
+| Data | Stored in | Lands on the data volume via |
+|------|-----------|------------------------------|
+| Postgres database | named volume `coder_coder_pgdata` | Docker `data-root` (or `CODER_PG_DATA_DIR` for a fresh-install bind mount) |
+| Workspace homes | named volumes `coder-<workspace-id>-home` | Docker `data-root` |
+| Per-owner shared Claude/Codex config | named volumes `coder-<owner-uuid>-claude` | Docker `data-root` |
+| Dev-tunnel state | named volume `coder_coder_home` | Docker `data-root` |
+| Images, build cache, container layers | Docker storage | `data-root` with the classic `overlay2` driver; containerd's `root` with the containerd image store |
+| Database dumps | `$CODER_DATA_DIR/backups/` | `CODER_DATA_DIR` |
+| S3 staging and lock | `$CODER_DATA_DIR/backups/s3-staging/` | `CODER_DATA_DIR` (`BACKUP_STAGING_DIR` wins for the staging dir) |
+| BBj assets | `$CODER_DATA_DIR/bbj-assets/` | `CODER_DATA_DIR` (`BBJ_ASSETS_PATH` wins) |
+| This repo and `.env` | wherever you cloned it | small; may stay on `/` |
+
+No template change is needed, because every workspace volume is a Docker named volume: pointing Docker's
+storage at the data volume moves all of them at once.
+
+### Recommended layout
+
+```text
+/srv/coder/                  # one dedicated filesystem (the data volume)
+├── docker/                  # Docker data-root: named volumes, and images with the classic driver
+├── containerd/              # containerd root: images and layers with the containerd image store
+├── backups/                 # CODER_DATA_DIR/backups: pg_dump files, s3-staging/, the lock
+├── bbj-assets/              # CODER_DATA_DIR/bbj-assets: BBj jars, certificate.bls, playback.properties
+└── postgres/                # optional: CODER_PG_DATA_DIR bind mount, fresh installs only
+```
+
+Sizing hints: `/` needs roughly 30-50 GB for the OS, the repo and logs. Size the data volume for the
+workspace images plus every workspace home, and leave headroom. Put the data volume on LVM so it can grow
+later (`lvextend -r -L +50G vg0/coder`, which also grows the filesystem).
+
+### Why not `/usr`
+
+`/usr` is, per the Filesystem Hierarchy Standard, read-only, distro-managed, shareable program data.
+Package managers and OS upgrades own it, image-based and immutable distributions mount or replace it
+read-only, and backup and reinstall tooling treats it as replaceable. Mutable service data such as a database
+and workspace homes belongs in `/srv` (the FHS location for data served by this system) or `/var/lib`.
+`scripts/check-host.sh` warns when Coder data sits under `/usr`.
+
+### 1. Mount the data volume
+
+```bash
+# Optional LVM sketch (skip if you attach a plain disk): VG and LV names are examples
+sudo pvcreate /dev/sdb
+sudo vgcreate vg0 /dev/sdb
+sudo lvcreate -n coder -l 100%FREE vg0
+
+# Filesystem: ext4 (or: sudo mkfs.xfs /dev/vg0/coder)
+sudo mkfs.ext4 -L coder-data /dev/vg0/coder
+sudo mkdir -p /srv/coder
+
+# Find the UUID and add the fstab line
+sudo blkid /dev/vg0/coder
+echo 'UUID=<uuid-from-blkid> /srv/coder ext4 defaults 0 2' | sudo tee -a /etc/fstab   # xfs: use pass 0
+
+sudo mount -a
+findmnt /srv/coder        # must show the new device, not the root device
+```
+
+Mount by UUID because device names such as `/dev/sdb` or `nvme1n1` can change between boots.
+**Do not add `nofail`.** With `nofail`, a disk that fails to mount lets the boot continue, Docker then writes
+into the empty `/srv/coder` directory on `/`, silently fills `/`, and hides the real data once the disk
+returns. Without `nofail`, a missing data disk stops the boot at a visible emergency prompt instead.
+
+### 2. Put Docker's storage on the data volume
+
+Set Docker's `data-root` in `/etc/docker/daemon.json` (merge with any existing keys):
+
+```json
+{
+  "data-root": "/srv/coder/docker"
+}
+```
+
+**Containerd image store.** On fresh Docker Engine 29+ installs the containerd image store is the default
+(`docker info -f '{{.Driver}}'` prints `overlayfs`, or `docker info -f '{{json .DriverStatus}}'` shows
+`io.containerd.snapshotter.v1`). In that mode image contents and container snapshots live in containerd's
+root (`/var/lib/containerd`), and `data-root` does **not** move them; only volumes and configs stay under
+`data-root` (see [docs.docker.com/engine/daemon](https://docs.docker.com/engine/daemon/)). So also set the
+top-level `root` in `/etc/containerd/config.toml`, keeping the file's existing `version` line:
+
+```toml
+version = 2
+root = "/srv/coder/containerd"
+```
+
+Then restart and verify. This is best done before the first `docker compose up`:
+
+```bash
+sudo mkdir -p /srv/coder/docker /srv/coder/containerd
+sudo systemctl restart containerd docker
+docker info -f '{{.DockerRootDir}}'      # /srv/coder/docker
+```
+
+### 3. Make Docker wait for the mount
+
+A systemd drop-in makes Docker refuse to start when the data volume is not mounted, so the failure is a
+visible outage instead of data silently written to `/`:
+
+```bash
+sudo mkdir -p /etc/systemd/system/docker.service.d
+printf '[Unit]\nRequiresMountsFor=/srv/coder\n' | sudo tee /etc/systemd/system/docker.service.d/10-coder-data.conf
+# Same for containerd.service when you moved its root:
+sudo mkdir -p /etc/systemd/system/containerd.service.d
+printf '[Unit]\nRequiresMountsFor=/srv/coder\n' | sudo tee /etc/systemd/system/containerd.service.d/10-coder-data.conf
+sudo systemctl daemon-reload
+```
+
+### 4. Point the scaffold at it
+
+Set the host data location in `.env`:
+
+```bash
+CODER_DATA_DIR=/srv/coder
+```
+
+Create the folders owned by the operator user who runs the scripts and cron jobs. Keep `backups/` at mode
+700 (dumps hold every secret; `backup.sh` already writes them with mode 600), and keep `bbj-assets/`
+readable by the `coder` container:
+
+```bash
+sudo install -d -o "$USER" -g "$USER" -m 700 /srv/coder/backups
+sudo install -d -o "$USER" -g "$USER" -m 755 /srv/coder/bbj-assets
+```
+
+Precedence, from most to least specific:
+
+- **BBj assets:** `BBJ_ASSETS_PATH`, then `$CODER_DATA_DIR/bbj-assets`, then `./bbj-assets`.
+- **Backups** (DB dumps, S3 lock): `$CODER_DATA_DIR/backups`, default `./backups`. There is no separate override.
+- **S3 staging:** `BACKUP_STAGING_DIR`, then `$CODER_DATA_DIR/backups/s3-staging`.
+- **Postgres:** `CODER_PG_DATA_DIR`, then the `coder_pgdata` named volume. `CODER_DATA_DIR` deliberately does
+  not apply here.
+
+Relative `CODER_DATA_DIR` values resolve against the repo root, matching how Compose resolves bind sources.
+
+**`.env` files copied from the old example contain an active `BBJ_ASSETS_PATH=./bbj-assets` line. It wins over
+`CODER_DATA_DIR`, so delete or comment it out** (and move the folder's contents to `$CODER_DATA_DIR/bbj-assets`).
+
+Postgres: leave it on the named volume, which already sits on the data volume through `data-root`.
+`CODER_PG_DATA_DIR=/srv/coder/postgres` (with `chown 999:999`) is for **fresh installs only**. An existing
+database moves only by backup and restore, never by flipping the variable; see
+[Postgres storage](#postgres-storage-named-volume-vs-host-bind-mount) and
+[Backup & restore](#backup--restore).
+
+### 5. Verify
+
+```bash
+./scripts/check-host.sh
+```
+
+It is read-only and prints one finding per line, then a verdict. Sample on a correctly partitioned host:
+
+```text
+OK: CODER_DATA_DIR /srv/coder is on its own filesystem (mount point /srv/coder, not /)
+OK: Docker data-root /srv/coder/docker is on its own filesystem (mount point /srv/coder, not /)
+OK: containerd root /srv/coder/containerd is on its own filesystem (mount point /srv/coder, not /)
+CHECK_HOST_STATUS=ok
+```
+
+and on a host where Docker still lives on `/`:
+
+```text
+WARN: Docker data-root /var/lib/docker is on the same filesystem as / (mount point /); put it on a dedicated data volume, see README "Partitioning a new host".
+CHECK_HOST_STATUS=warn
+```
+
+| Exit code | Meaning |
+|-----------|---------|
+| `0` | All checks OK (INFO lines allowed) |
+| `1` | At least one WARN: something shares a filesystem with `/`, sits under `/usr`, or could not be checked |
+| `2` | ERROR: usage error, or `CODER_DATA_DIR` does not exist (is the volume mounted?) |
+
+`scripts/update-coder.sh` runs this check before every upgrade, warn-only: it never blocks the upgrade. On
+macOS with Docker Desktop, Docker's storage is inside its VM, so the Docker paths are reported as INFO.
+
+### Migrating an existing host
+
+Do this on a non-critical host first. Everything is reversible until step 9.
+
+1. Take a fresh dump and copy it off the host: `./scripts/backup.sh`.
+2. Stop workspaces, then `docker compose down`.
+3. Stop the daemon completely. Include the socket, or any `docker` CLI call restarts the daemon in the middle
+   of the copy: `sudo systemctl stop docker.socket docker.service containerd.service`.
+4. Mount the data volume (step 1 above).
+5. Copy the Docker storage (trailing slashes matter). With the containerd image store, copy containerd too:
+
+   ```bash
+   sudo rsync -aHAX --numeric-ids /var/lib/docker/ /srv/coder/docker/
+   sudo rsync -aHAX --numeric-ids /var/lib/containerd/ /srv/coder/containerd/   # containerd image store only
+   ```
+
+6. Copy the host folders, set `CODER_DATA_DIR=/srv/coder` in `.env` and drop the old `BBJ_ASSETS_PATH` line:
+
+   ```bash
+   rsync -a ./backups/ /srv/coder/backups/
+   rsync -a ./bbj-assets/ /srv/coder/bbj-assets/
+   ```
+
+7. Write `daemon.json`, the containerd `root` and the systemd drop-ins (steps 2 and 3), then
+   `sudo systemctl daemon-reload && sudo systemctl start containerd docker`.
+8. Verify before deleting anything:
+   - `docker info -f '{{.DockerRootDir}}'` prints `/srv/coder/docker`.
+   - `docker volume ls` lists `coder_coder_pgdata` and the `coder-...-home` volumes, and `docker image ls`
+     lists the workspace images.
+   - `docker compose up -d` brings both services healthy; sign in, start a workspace and check its files.
+   - `./scripts/check-host.sh` exits 0.
+9. Only then rename the old directories (`sudo mv /var/lib/docker /var/lib/docker.pre-migration`, likewise
+   containerd), keep them for a few days, then delete them.
+
+**Rollback:** stop Docker (`docker.socket`, `docker.service`, `containerd.service`), remove the `data-root`
+and containerd `root` settings, move the old directories back to their original names, and start Docker again.
 
 ---
 
@@ -354,8 +578,9 @@ Both scripts read connection credentials from `.env` (`POSTGRES_USER`, `POSTGRES
 ```
 
 - Reads credentials from `.env`; no password prompt.
-- Writes a timestamped dump to `./backups/coder-YYYYMMDD-HHMMSS.dump` (directory is
-  created automatically; already gitignored).
+- Writes a timestamped dump to `./backups/coder-YYYYMMDD-HHMMSS.dump` (or
+  `$CODER_DATA_DIR/backups/` when `CODER_DATA_DIR` is set; directory is created automatically; the
+  default `./backups/` is already gitignored).
 - Applies `chmod 600` to the dump immediately — the file contains all user data, workspace
   metadata, and tokens.
 - Performs a two-step integrity check: non-zero size guard + `pg_restore --list` structural
@@ -369,7 +594,7 @@ Both scripts read connection credentials from `.env` (`POSTGRES_USER`, `POSTGRES
 > intended stack and database before running — data not in the dump will be permanently lost.
 
 ```bash
-./scripts/restore.sh ./backups/coder-YYYYMMDD-HHMMSS.dump
+./scripts/restore.sh ./backups/coder-YYYYMMDD-HHMMSS.dump   # or $CODER_DATA_DIR/backups/coder-...dump
 ```
 
 - Validates the dump-file argument before doing anything (regular file, non-zero size).
@@ -390,7 +615,7 @@ in cron jobs or monitoring scripts. When calling from cron, use absolute paths:
 0 2 * * * /opt/coder/scripts/backup.sh >> /var/log/coder-backup.log 2>&1
 ```
 
-**Backup retention/pruning** of the local `./backups/` directory is out of scope — operators
+**Backup retention/pruning** of the local `./backups/` directory (or `$CODER_DATA_DIR/backups/` when set) is out of scope — operators
 prune it manually or via a separate cleanup job (deferred to QOL-02 in v2). Off-site copies in S3
 expire through the bucket lifecycle rule described under
 [Off-site backups to S3](#off-site-backups-to-s3-opt-in-workspaces).
@@ -688,7 +913,7 @@ BACKUP_AGE_RECIPIENT=age1...
 ```
 
 ```bash
-./scripts/backup-to-s3.sh --dry-run   # encrypts into backups/s3-staging/RUN_ID, uploads nothing
+./scripts/backup-to-s3.sh --dry-run   # encrypts into backups/s3-staging/RUN_ID (under $CODER_DATA_DIR when set), uploads nothing
 ./scripts/backup-to-s3.sh             # the real run
 ```
 
@@ -837,7 +1062,7 @@ If the new version misbehaves, set `CODER_VERSION` back to the previous value an
 also requires restoring the pre-update dump:
 
 ```bash
-./scripts/restore.sh ./backups/coder-<timestamp>.dump
+./scripts/restore.sh ./backups/coder-<timestamp>.dump   # or $CODER_DATA_DIR/backups/coder-<timestamp>.dump
 ```
 
 (The update script prints the backup path and a `PREVIOUS=` value to make this straightforward.)
@@ -974,11 +1199,12 @@ push` time to build the workspace image.
 
 #### Where the files go
 
-Place the following files in the `bbj-assets/` directory at the repo root. This is the default
-value of `BBJ_ASSETS_PATH` in `.env.example` (`BBJ_ASSETS_PATH=./bbj-assets`) and is
-bind-mounted read-only at `/mnt/bbj-assets` inside the `coder` service
-(`${BBJ_ASSETS_PATH:-./bbj-assets}:/mnt/bbj-assets:ro` in `compose.yaml`). Operators may
-override `BBJ_ASSETS_PATH` in `.env` to point at a different host folder.
+Place the following files in the `bbj-assets/` directory under `$CODER_DATA_DIR` (`./bbj-assets/` at
+the repo root when `CODER_DATA_DIR` is unset). That folder is bind-mounted read-only at
+`/mnt/bbj-assets` inside the `coder` service
+(`${BBJ_ASSETS_PATH:-${CODER_DATA_DIR:-.}/bbj-assets}:/mnt/bbj-assets:ro` in `compose.yaml`).
+Operators may set `BBJ_ASSETS_PATH` in `.env` to point at a folder outside `CODER_DATA_DIR`; when
+set it wins. See [Partitioning a new host](#partitioning-a-new-host-separate-data-volume).
 
 Required contents of `bbj-assets/`:
 
@@ -1013,9 +1239,11 @@ This script does two things that are specific to the BBj assets:
    parameter to a free-text box. The `jars.json` snapshot is what populates the dropdown in the
    Create Workspace form.
 
-If `BBJ_ASSETS_PATH` is unset or the folder contains no `*.jar` files, the script warns and
-skips `jars.json` generation without blocking pushes of the other templates — the dropdown
-falls back to free-text entry in that case.
+The script derives the asset folder exactly like `compose.yaml` (`BBJ_ASSETS_PATH`, then
+`$CODER_DATA_DIR/bbj-assets`, then `./bbj-assets`). If that folder does not exist, is not writable
+(the Dockerfile is then not staged), or contains no `*.jar` files, the script warns and skips the
+affected step without blocking pushes of the other templates — the dropdown falls back to
+free-text entry when there is no `jars.json`.
 
 #### Adding a new BBj installer JAR
 
