@@ -118,6 +118,34 @@ data "coder_provisioner" "me" {}
 data "coder_workspace" "me" {}
 data "coder_workspace_owner" "me" {}
 
+# ── Backup + WIP auto-save toggles (quick 261220-a1u) ─────────────────────────
+# backup_home (opt-in): the startup_script writes ~/.coder-backup when true and
+# removes it when false; the host's scripts/backup-to-s3.sh backs up ONLY home
+# volumes holding that marker. A Docker volume label is deliberately NOT used:
+# labels cannot be updated in place, so toggling one would replace the volume.
+# wip_autosave (opt-out): gates coder_script.wip_autosave (every 8h + on stop).
+data "coder_parameter" "backup_home" {
+  name         = "backup_home"
+  display_name = "Include this workspace's home in backups"
+  description  = "Opt in to the host's nightly encrypted off-site backup of /home/coder. Off by default: workspaces are disposable, so push your work to Git. Caches and build output (`node_modules`, `.m2/repository`, `target`, `build`, `dist`, `.venv`, `.cache`, ...) are always skipped; list extra tar exclude patterns in `~/.backupignore`. Takes effect at the next workspace start."
+  type         = "bool"
+  default      = "false"
+  mutable      = true
+  icon         = "/emojis/1f4be.png"
+  order        = 90
+}
+
+data "coder_parameter" "wip_autosave" {
+  name         = "wip_autosave"
+  display_name = "Auto-save unpushed Git work"
+  description  = "Every 8 hours and when the workspace stops, snapshot uncommitted or unpushed work of each Git repo under your home and push it to `refs/wip/OWNER/WORKSPACE/BRANCH` on that repo's remote. Your branches, index, working tree and stash are never touched. `.env*`, `*.pem`, `*.key`, `id_*`, `*credentials*`, `*secret*` and files over 10 MB are never included."
+  type         = "bool"
+  default      = "true"
+  mutable      = true
+  icon         = "/icon/git.svg"
+  order        = 91
+}
+
 locals {
   username = data.coder_workspace_owner.me.name
 
@@ -166,6 +194,18 @@ resource "coder_agent" "main" {
     if [ ! -f ~/.init_done ]; then
       cp -rT /etc/skel ~
       touch ~/.init_done
+    fi
+
+    # ── Opt-in home backup marker (quick 261220-a1u) ─────────────────────────
+    # The host's scripts/backup-to-s3.sh backs up ONLY home volumes holding
+    # ~/.coder-backup. The mutable backup_home parameter drives it on every
+    # start. WR-03: non-fatal under set -e — warn and continue.
+    if [ "${data.coder_parameter.backup_home.value}" = "true" ]; then
+      touch "$HOME/.coder-backup" \
+        || echo "WARN: could not create ~/.coder-backup; continuing" >&2
+    else
+      rm -f "$HOME/.coder-backup" \
+        || echo "WARN: could not remove ~/.coder-backup; continuing" >&2
     fi
 
     # ── Claude Code config (per-owner shared volume) ──────────────────────────
@@ -402,6 +442,25 @@ resource "coder_agent" "main" {
   }
 }
 
+# ── WIP auto-save (quick 261220-a1u) ──────────────────────────────────────────
+# Runs wip-autosave.sh (a byte-identical copy of the canonical
+# scripts/wip-autosave.sh in the public repo; refresh with cp) every 8 hours
+# (6-field cron, agent-local time = UTC) and when the agent shuts down. It
+# force-pushes a snapshot of uncommitted/unpushed work of each Git repo under ~
+# to refs/wip/<owner>/<workspace>/<branch> and always exits 0. The stop run
+# needs docker_container.workspace.destroy_grace_seconds: without it the docker
+# provider stops the container with a 0s timeout and the run is killed.
+resource "coder_script" "wip_autosave" {
+  count        = data.coder_parameter.wip_autosave.value == "true" ? 1 : 0
+  agent_id     = coder_agent.main.id
+  display_name = "WIP auto-save"
+  icon         = "/icon/git.svg"
+  script       = file("${path.module}/wip-autosave.sh")
+  cron         = "0 0 */8 * * *"
+  run_on_stop  = true
+  timeout      = 600
+}
+
 # ── Persistent home volume (TPL-04) ──────────────────────────────────────────
 #
 # docker_volume has NO count — the volume must survive workspace stop/start.
@@ -532,6 +591,11 @@ resource "docker_container" "workspace" {
   image    = docker_image.main.image_id
   name     = "coder-${lower(data.coder_workspace_owner.me.name)}-${lower(data.coder_workspace.me.name)}"
   hostname = data.coder_workspace.me.name
+
+  # Give the agent time to run its run_on_stop coder_scripts (WIP auto-save)
+  # before the container is killed. Unset, the docker provider stops the
+  # container with a 0s timeout (quick 261220-a1u).
+  destroy_grace_seconds = 120
 
   # Replace localhost/127.0.0.1 with host.docker.internal so the workspace
   # agent can reach the Coder server when CODER_ACCESS_URL=http://127.0.0.1:7080.
