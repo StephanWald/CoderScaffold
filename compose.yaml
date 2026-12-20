@@ -55,6 +55,14 @@ services:
       # identity provider (Google OIDC) owns sign-in; break-glass: README
       # "First-admin bootstrap".
       CODER_DISABLE_PASSWORD_AUTH: "${CODER_DISABLE_PASSWORD_AUTH:-false}"
+      # Coder ships a built-in default GitHub OAuth app that shows a "GitHub"
+      # button on the login page (Coder's default: true). Set false in .env when
+      # OIDC (Google) is meant to be the only way in.
+      CODER_OAUTH2_GITHUB_DEFAULT_PROVIDER_ENABLE: "${CODER_OAUTH2_GITHUB_DEFAULT_PROVIDER_ENABLE:-true}"
+      # Label and icon of the OIDC button on the login page (e.g. "Google",
+      # "/icon/google.svg"). Defaults match Coder's own.
+      CODER_OIDC_SIGN_IN_TEXT: "${CODER_OIDC_SIGN_IN_TEXT:-OpenID Connect}"
+      CODER_OIDC_ICON_URL: "${CODER_OIDC_ICON_URL:-}"
     healthcheck: # SRV-04; start_period covers Coder's DB-migration window
       test: ["CMD", "curl", "-f", "http://localhost:7080/healthz"]
       interval: 10s

@@ -352,6 +352,10 @@ To make Google (OIDC) the only way in, do it in this order:
 3. Sign in with a Google account, then promote that user to **Owner** (Users, as the bootstrap
    admin).
 4. Set `CODER_DISABLE_PASSWORD_AUTH=true` in `.env` and run `docker compose up -d coder`.
+5. Also set `CODER_OAUTH2_GITHUB_DEFAULT_PROVIDER_ENABLE=false`: otherwise Coder's built-in default
+   GitHub login stays on the login page next to Google. Optionally label the button with
+   `CODER_OIDC_SIGN_IN_TEXT=Google` and `CODER_OIDC_ICON_URL=/icon/google.svg`. Check with
+   `curl https://<host>/api/v2/users/authmethods`: only `oidc` should be enabled.
 
 In Coder v2.39.7 this setting applies to **all users, including owners** (the `--disable-password-auth`
 help text says to ensure an owner can sign in through your identity provider before enabling it).
@@ -467,6 +471,12 @@ upgrades intact. Satisfies the [reverse-proxy contract](#reverse-proxy-contract)
 | `proxy/caddy/Caddyfile` | Apex + wildcard site, DNS-01 via Route 53, `reverse_proxy coder:7080` with `flush_interval -1` |
 
 Needs Docker Compose v2.24.4 or newer (for the `!override` tag).
+
+Building the Caddy image (`pull_policy: build`) also needs **buildx 0.17 or newer**; otherwise
+Compose fails with `compose build requires buildx 0.17.0 or later`. Amazon Linux 2023's `docker`
+package ships buildx 0.12, so install a current release from
+[docker/buildx](https://github.com/docker/buildx/releases) (verify its checksum) as
+`/usr/local/lib/docker/cli-plugins/docker-buildx` (mode 0755), then check `docker buildx version`.
 
 **Prerequisites**
 
