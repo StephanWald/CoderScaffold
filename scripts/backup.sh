@@ -1,10 +1,12 @@
 #!/usr/bin/env bash
-# scripts/backup.sh — Non-interactive pg_dump -Fc backup to ./backups/
+# scripts/backup.sh — Non-interactive pg_dump -Fc backup to ${CODER_DATA_DIR:-.}/backups/
 #
 # Usage: ./scripts/backup.sh
 #
 # Reads connection config from .env (POSTGRES_USER, POSTGRES_PASSWORD, POSTGRES_DB).
 # Falls back to compose.yaml defaults (username/password/coder) if .env is absent.
+# CODER_DATA_DIR (from .env or the environment; relative values resolve against the
+# repo root) sets the dump directory: <CODER_DATA_DIR>/backups, default ./backups.
 #
 # Security note: PGPASSWORD is passed as an inline env prefix on the docker compose exec
 # call. It is visible to local root via /proc on Linux. For this single-host deployment
@@ -43,11 +45,26 @@ POSTGRES_PASSWORD="${POSTGRES_PASSWORD:-password}"
 POSTGRES_DB="${POSTGRES_DB:-coder}"
 
 # ---------------------------------------------------------------------------
+# CODER_DATA_DIR resolution (keep identical in backup.sh, backup-to-s3.sh, check-host.sh)
+#   unset, empty, "." or "./" -> the repo root (today's behaviour, paths unchanged)
+#   absolute path             -> that path (one trailing "/" removed; "/" stays "/")
+#   relative path             -> repo root + path (matches how compose resolves bind sources)
+# ---------------------------------------------------------------------------
+_dd="${CODER_DATA_DIR:-}"
+case "${_dd}" in
+  ""|"."|"./") DATA_DIR="${PROJECT_ROOT}" ;;
+  "/")         DATA_DIR="/" ;;
+  /*)          DATA_DIR="${_dd%/}" ;;
+  *)           _dd="${_dd#./}"; DATA_DIR="${PROJECT_ROOT}/${_dd%/}" ;;
+esac
+BACKUP_DIR="${DATA_DIR%/}/backups"
+
+# ---------------------------------------------------------------------------
 # Build output path — UTC timestamp ensures multiple backups coexist
 # ---------------------------------------------------------------------------
 TIMESTAMP="$(date -u +%Y%m%d-%H%M%S)"
-DUMP_FILE="${PROJECT_ROOT}/backups/coder-${TIMESTAMP}.dump"
-mkdir -p "${PROJECT_ROOT}/backups"
+DUMP_FILE="${BACKUP_DIR}/coder-${TIMESTAMP}.dump"
+mkdir -p "${BACKUP_DIR}"
 
 # Change to project root so docker compose finds compose.yaml
 cd "${PROJECT_ROOT}"

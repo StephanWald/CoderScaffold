@@ -73,7 +73,9 @@ services:
       # BBj build context: operator-supplied BBj*.jar + certificate.bls + template Dockerfile +
       # playback.properties. Bind-mounted read-only so the coder provisioner can build the
       # bbj-services workspace image. Contents are license-gated and must NOT be committed to git.
-      - ${BBJ_ASSETS_PATH:-./bbj-assets}:/mnt/bbj-assets:ro
+      # Source folder precedence: BBJ_ASSETS_PATH, then CODER_DATA_DIR/bbj-assets, then ./bbj-assets
+      # (see README "Partitioning a new host"). Relative values resolve against this file's directory.
+      - ${BBJ_ASSETS_PATH:-${CODER_DATA_DIR:-.}/bbj-assets}:/mnt/bbj-assets:ro
     depends_on:
       database:
         condition: service_healthy
@@ -90,7 +92,7 @@ services:
       POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-password} # The PostgreSQL password (useful to connect to the database)
       POSTGRES_DB: ${POSTGRES_DB:-coder} # The PostgreSQL default database (automatically created at first launch)
     volumes:
-      - ${CODER_PG_DATA_DIR:-coder_pgdata}:/var/lib/postgresql/data # SRV-01; default named volume (cross-platform, no chown). Set CODER_PG_DATA_DIR=./data/postgres for a host bind mount (Linux; requires chown 999:999 — see README/OPS-03)
+      - ${CODER_PG_DATA_DIR:-coder_pgdata}:/var/lib/postgresql/data # SRV-01; default named volume (cross-platform, no chown). Set CODER_PG_DATA_DIR=./data/postgres for a host bind mount (Linux; requires chown 999:999 — see README/OPS-03). CODER_DATA_DIR deliberately does NOT move Postgres: switching an existing install to a bind mount would orphan its data. On a partitioned host the named volume already lives on the data volume via Docker's data-root; CODER_PG_DATA_DIR=/srv/coder/postgres is the opt-in bind path for fresh Linux installs (chown 999:999).
     healthcheck:
       test:
         [
@@ -106,3 +108,4 @@ volumes:
   coder_pgdata:
   # NOTE: coder_data removed. Postgres data defaults to the coder_pgdata named volume (SRV-01, cross-platform).
   # Set CODER_PG_DATA_DIR=./data/postgres to opt into a host bind mount (Linux; requires chown 999:999 — see README/OPS-03).
+  # CODER_DATA_DIR does not feed this volume (it would orphan an existing database); on a data-volume host the named volume sits on it via Docker's data-root (README "Partitioning a new host").
