@@ -345,7 +345,7 @@ resource "coder_agent" "main" {
     fi
 
     # ── webforJ MCP server — preconfigure in user-scope Claude config ─────────
-    # Registers the hosted webforJ MCP server (https://mcp.webforj.com/) under the
+    # Registers the hosted webforJ MCP server (https://mcp.webforj.com/mcp) under the
     # top-level "mcpServers" key of the shared ~/.claude.json, so every workspace
     # for this owner has it available out of the box. Merged with node (guaranteed
     # present — Node.js is layered into the workspace image) so existing config and
@@ -359,7 +359,7 @@ resource "coder_agent" "main" {
         let cfg = {};
         try { cfg = JSON.parse(fs.readFileSync(f, "utf8") || "{}") || {}; } catch (e) {}
         cfg.mcpServers = cfg.mcpServers || {};
-        cfg.mcpServers.webforj = { type: "http", url: "https://mcp.webforj.com/" };
+        cfg.mcpServers.webforj = { type: "http", url: "https://mcp.webforj.com/mcp" };
         fs.writeFileSync(f, JSON.stringify(cfg, null, 2) + "\n");
       ' || echo "WARN: could not register webforJ MCP server; continuing" >&2
     else

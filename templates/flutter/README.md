@@ -21,7 +21,7 @@ replaced by the Flutter SDK (which bundles Dart).
   Gateway; install the Dart + Flutter plugins once from the IDE marketplace).
 - **Claude Code** — latest CLI, pre-wired via the per-owner shared volume; first login is
   interactive OAuth — no API key required by default.
-- **webforJ MCP server** — `https://mcp.webforj.com/` registered in every workspace for this
+- **webforJ MCP server** — `https://mcp.webforj.com/mcp` registered in every workspace for this
   owner automatically (shared cross-template plumbing).
 - **GSD** (gsd-core) — installed once into the per-owner shared Claude volume.
 - **docker-outside-of-docker** — the Docker CLI + Compose plugin drive the host daemon via
