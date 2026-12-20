@@ -13,8 +13,9 @@ proxy — see [Reverse-proxy contract](#reverse-proxy-contract) below.
 ## Prerequisites
 
 - **Docker Engine** with Compose v2 (`docker compose`, not `docker-compose`)
-- **For production:** a public domain and an external reverse proxy that terminates TLS and
-  supports WebSocket connections
+- **For production:** a public domain and a reverse proxy that terminates TLS and supports
+  WebSocket connections. The repo ships an opt-in Caddy override with a Let's Encrypt wildcard
+  certificate (see [Production: Caddy reverse proxy](#production-caddy-reverse-proxy-lets-encrypt-wildcard))
 
 ---
 
@@ -341,6 +342,35 @@ manual DB-first start dance is required on `docker compose up`.
 > independently. Coder retries its database connection until Postgres is ready, so the stack
 > self-heals after a reboot even if Postgres and Coder start simultaneously.
 
+### Google-only sign-in (disable password login)
+
+To make Google (OIDC) the only way in, do it in this order:
+
+1. Create the first admin on the setup screen (a password account).
+2. Set the `CODER_OIDC_*` values in `.env`. `CODER_OIDC_EMAIL_DOMAIN=basis.cloud` restricts sign-in
+   to that email domain, enforced by Coder itself. Apply with `docker compose up -d coder`.
+3. Sign in with a Google account, then promote that user to **Owner** (Users, as the bootstrap
+   admin).
+4. Set `CODER_DISABLE_PASSWORD_AUTH=true` in `.env` and run `docker compose up -d coder`.
+
+In Coder v2.39.7 this setting applies to **all users, including owners** (the `--disable-password-auth`
+help text says to ensure an owner can sign in through your identity provider before enabling it).
+That is why step 3 comes first: once it is on, the bootstrap password account can no longer sign in
+either.
+
+**Break-glass (lock-out recovery), over SSH:**
+
+```bash
+# 1. Allow passwords again: set CODER_DISABLE_PASSWORD_AUTH=false in .env, then
+docker compose up -d coder
+
+# 2. If no usable owner remains, create one (prompts for username, email and password;
+#    uses the container's CODER_PG_CONNECTION_URL)
+docker compose exec coder coder server create-admin-user
+```
+
+Sign in with that account, fix the identity-provider problem, and set the option back to `true`.
+
 ---
 
 ## Reverse-proxy contract
@@ -366,9 +396,11 @@ proxy (nginx, Caddy, Traefik, HAProxy, etc.) to meet these requirements.
 > access and the DERP relay. Signs of a misconfigured proxy: terminals open and immediately
 > close; log streaming shows no output.
 
-No proxy configuration is shipped as a standalone file, but a ready-to-adapt **Apache** vhost is
-provided under [Subdomain apps](#subdomain-apps-shareable-links) below. For nginx/Caddy/Traefik,
-satisfy the requirements above.
+The repo ships an opt-in **Caddy** override (`compose.caddy.yaml` + `proxy/caddy/`) that satisfies every
+row of the table above; see
+[Production: Caddy reverse proxy](#production-caddy-reverse-proxy-lets-encrypt-wildcard). The
+**Apache** vhost under [Subdomain apps](#subdomain-apps-shareable-links) remains as a template for
+hosts that already run Apache. For nginx/Traefik, satisfy the requirements above.
 
 ---
 
@@ -418,6 +450,87 @@ access URL). Plain HTTP is fine for local testing. Swap in your real domain when
 the proxy — the mechanism is identical.
 
 > If your LAN IP changes (DHCP), update both values and re-run `docker compose up -d`.
+
+### Production: Caddy reverse proxy (Let's Encrypt wildcard)
+
+The recommended production path. An opt-in Compose override adds a Caddy service that terminates
+TLS with a Let's Encrypt certificate covering the apex host **and** `*.` apps domain (obtained via
+Route 53 DNS-01), and proxies to `coder:7080` with response buffering off and WebSocket/DERP
+upgrades intact. Satisfies the [reverse-proxy contract](#reverse-proxy-contract).
+
+**What ships**
+
+| File | Purpose |
+|------|---------|
+| `compose.caddy.yaml` | Compose merge file: the `caddy` service, plus Coder published on `127.0.0.1:7080` only (the base `7080:7080` list is replaced with `!override`) |
+| `proxy/caddy/Dockerfile` | Pinned xcaddy build: Caddy 2.11.9 + `caddy-dns/route53` v1.6.3, built locally as `coder-caddy:2.11.9-route53` |
+| `proxy/caddy/Caddyfile` | Apex + wildcard site, DNS-01 via Route 53, `reverse_proxy coder:7080` with `flush_interval -1` |
+
+Needs Docker Compose v2.24.4 or newer (for the `!override` tag).
+
+**Prerequisites**
+
+- **DNS:** A/AAAA records for the apex host (e.g. `coder.example.com`) and the wildcard
+  (`*.coder.example.com`) pointing at the host. Use an Elastic IP so the address survives
+  stop/start.
+- **Security group:** inbound 80/tcp and 443/tcp, plus 443/udp optionally for HTTP/3. Workspaces
+  reach `CODER_ACCESS_URL` through the host's public address, so if 443 is restricted by source,
+  the host's own public IP must be allowed too.
+- **IAM user for Route 53:** a dedicated IAM user with the minimal policy from `.env.example`
+  (TXT records named `_acme-challenge.*` in one hosted zone only). Extract the policy JSON, fill in
+  the hosted zone ID, attach it to the user and create an access key (manual console steps):
+
+  ```bash
+  sed -n '/^# BEGIN caddy-route53-iam-policy$/,/^# END caddy-route53-iam-policy$/p' .env.example \
+    | sed '1d;$d' | sed 's/^# \{0,1\}//' > route53-policy.json
+  # edit route53-policy.json: replace REPLACE_WITH_HOSTED_ZONE_ID (twice), then delete the file
+  # after creating the IAM policy
+  ```
+
+**`.env` settings**
+
+```bash
+COMPOSE_FILE=compose.yaml:compose.caddy.yaml
+CODER_ACCESS_URL=https://coder.example.com
+CODER_WILDCARD_ACCESS_URL=*.coder.example.com
+CODER_DOMAIN=coder.example.com
+CADDY_ACME_EMAIL=ops@example.com
+CADDY_ROUTE53_ACCESS_KEY_ID=AKIA...
+CADDY_ROUTE53_SECRET_ACCESS_KEY=...
+# Google OAuth client redirect URI (Google Cloud Console):
+#   https://coder.example.com/api/v2/users/oidc/callback
+```
+
+`COMPOSE_FILE` in `.env` makes every `docker compose` call in the repo, the scripts in `scripts/`
+included, use the override.
+
+**Start**
+
+```bash
+docker compose up -d --build
+```
+
+**Verify**
+
+```bash
+docker compose ps                       # caddy up, coder healthy
+docker compose logs caddy               # certificates obtained for both names
+curl -I https://coder.example.com
+openssl s_client -connect coder.example.com:443 -servername test.coder.example.com </dev/null 2>/dev/null \
+  | openssl x509 -noout -ext subjectAltName    # lists DNS:*.coder.example.com
+docker compose port coder 7080          # prints 127.0.0.1:7080
+```
+
+**Operations notes**
+
+- Caddyfile edits apply on `docker compose up -d`: the caddy service has `pull_policy: build`, so
+  it is rebuilt from cache. `docker compose pull` skips the caddy image (it is local-only).
+- Never delete the `caddy_data` volume: it holds the certificates and the ACME account, and Let's
+  Encrypt rate limits apply to re-issuance.
+- The Route 53 credentials reach the caddy container as environment variables only and never
+  enter Caddy's saved config.
+- To upgrade Caddy, bump both tags in `proxy/caddy/Dockerfile` and the image tag in
+  `compose.caddy.yaml`; keep the route53 module at v1.6 or newer for Caddy 2.10+.
 
 ### Production: Apache reverse proxy
 
