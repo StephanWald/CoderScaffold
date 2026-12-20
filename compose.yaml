@@ -17,6 +17,9 @@ services:
       # Coder v2.34+ starts an in-memory AI Gateway by default. It is kept off here
       # so the upgrade does not change behaviour; set CODER_AI_GATEWAY_ENABLED=true in .env to opt in.
       CODER_AI_GATEWAY_ENABLED: "${CODER_AI_GATEWAY_ENABLED:-false}"
+      # Anonymized usage telemetry sent to Coder. true is Coder's own default;
+      # set CODER_TELEMETRY_ENABLE=false in .env to opt out.
+      CODER_TELEMETRY_ENABLE: "${CODER_TELEMETRY_ENABLE:-true}"
       # Login/session token lifetime (Coder default is 24h). Set to 168h = 7 days
       # here. Coder refreshes the session on activity unless
       # CODER_DISABLE_SESSION_EXPIRY_REFRESH=true, so this is effectively the
@@ -48,6 +51,10 @@ services:
       # Comma-separated allowed email domains. Restricts logins on the Coder
       # side regardless of who owns the Google project; empty = allow any.
       CODER_OIDC_EMAIL_DOMAIN: "${CODER_OIDC_EMAIL_DOMAIN:-basis.cloud}"
+      # Default false keeps the first-run admin setup working. Set true once an
+      # identity provider (Google OIDC) owns sign-in; break-glass: README
+      # "First-admin bootstrap".
+      CODER_DISABLE_PASSWORD_AUTH: "${CODER_DISABLE_PASSWORD_AUTH:-false}"
     healthcheck: # SRV-04; start_period covers Coder's DB-migration window
       test: ["CMD", "curl", "-f", "http://localhost:7080/healthz"]
       interval: 10s
