@@ -208,6 +208,29 @@ locals {
     echo "WARN: ~/.claude not symlinked after 240s; installing anyway" >&2
     exit 0
   EOT
+
+  # BBj agent plugin (quick fast-task): the official BASIS plugin bbj@basis-bbj from
+  # github.com/BBj-AI/bbj-agent-plugins — docs MCP server "bbj" (mcp.bbj-ai.com, pre-
+  # registered public OAuth client; sign in once via /mcp), the bbj-programming and
+  # bbj-web-programming skills, and a compile-only check hook (bbjcpl -N, BBj code is
+  # never run; finds /opt/bbx by itself). Passed to module "claude-code" as
+  # post_install_script, so it runs after the CLI is installed. User scope = the shared
+  # per-owner ~/.claude volume: installed once, every workspace of the owner sees it.
+  # Idempotent (marketplace add / install exit 0 when already present); always exits 0.
+  claude_post_install_bbj_plugin = <<-EOT
+    #!/bin/bash
+    export PATH="$HOME/.local/bin:$PATH"
+    if ! command -v claude >/dev/null 2>&1; then
+      echo "WARN: claude not found; skipping the BBj agent plugin" >&2
+      exit 0
+    fi
+    claude plugin marketplace add BBj-AI/bbj-agent-plugins \
+      || echo "WARN: could not add the basis-bbj plugin marketplace; continuing" >&2
+    claude plugin marketplace update basis-bbj >/dev/null 2>&1 || true
+    claude plugin install bbj@basis-bbj --scope user --yes \
+      || echo "WARN: could not install bbj@basis-bbj; continuing" >&2
+    exit 0
+  EOT
 }
 
 # ── Workspace agent ───────────────────────────────────────────────────────────
@@ -722,6 +745,7 @@ module "claude-code" {
   anthropic_api_key   = var.anthropic_api_key
   install_claude_code = true
   pre_install_script  = local.claude_pre_install_gate
+  post_install_script = local.claude_post_install_bbj_plugin
 }
 
 # ── Self-Test app ─────────────────────────────────────────────────────────────
