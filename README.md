@@ -1174,7 +1174,74 @@ client detects and resets a stale link so you can reconnect rather than wait for
 
 Workspace home directories (`/home/coder`) are stored in per-workspace Docker volumes and
 survive workspace stop/start cycles. Deleting a workspace deletes its home volume — all files
-under `/home/coder` are permanently removed when the workspace is deleted.
+under `/home/coder` are permanently removed when the workspace is deleted. Optional off-site
+backup of a home and the automatic WIP safety net for unpushed Git work are described in
+[Workspace backups and WIP auto-save](#workspace-backups-and-wip-auto-save).
+
+### Workspace backups and WIP auto-save
+
+Workspaces are disposable: the default is to rebuild from the template plus Git. Every template
+therefore offers two toggles on the workspace create/update form (both are mutable, so you can
+change them later; they take effect at the next workspace start):
+
+| Parameter | Default | What it does |
+|-----------|---------|--------------|
+| **Include this workspace's home in backups** (`backup_home`) | off | Opt in to the host's nightly encrypted off-site backup of `/home/coder` |
+| **Auto-save unpushed Git work** (`wip_autosave`) | on | Pushes snapshots of uncommitted or unpushed work to `refs/wip/...` every 8 hours and when the workspace stops |
+
+**Backup opt-in.** The startup script writes the marker file `~/.coder-backup` when
+`backup_home` is on and removes it when it is off, at every start. The parameter is the source of
+truth; do not create or delete the file by hand. The host script `scripts/backup-to-s3.sh` backs
+up only home volumes that hold the marker (a Docker volume label is not used, because labels
+cannot be updated in place). Caches and build output are always skipped; add your own GNU tar
+exclude patterns, one per line, to `~/.backupignore`. Host setup, AWS/IAM, encryption and
+restore: [Off-site backups to S3](#off-site-backups-to-s3-opt-in-workspaces).
+
+**WIP auto-save.** A `coder_script` ("WIP auto-save") runs `wip-autosave.sh` every 8 hours
+(`0 0 */8 * * *`, UTC) and when the agent shuts down. For each Git repository under your home
+(depth up to 4) with uncommitted changes or unpushed commits it builds a snapshot commit in a
+temporary index on top of `HEAD` and force-pushes it to
+
+```text
+refs/wip/OWNER/WORKSPACE/BRANCH        # detached HEAD: .../detached-SHORTSHA
+```
+
+on the repo's remote (the branch's upstream remote, else `origin`). Your branch, index, working
+tree and stash are never touched, and `.gitignore` is respected. **Never included:** `.env*`,
+`*.pem`, `*.key`, `id_*`, `*credentials*`, `*secret*` and files over 10 MB (each exclusion is
+logged as `EXCLUDED`). Repos without a remote or without push access are skipped with a log line.
+The script always exits 0, so it can never fail a start, stop or cron run. Its log is in the
+workspace's "WIP auto-save" script output in the Coder UI.
+
+- **Visibility:** WIP refs are readable by everyone who can read the repository. If a repo holds
+  sensitive uncommitted work, switch `wip_autosave` off for that workspace. Secrets in file names
+  outside the patterns above are not detected.
+- **Stops can take longer:** every workspace container now has `destroy_grace_seconds = 120`, so
+  the agent has up to two minutes to run its stop scripts (including the WIP push) before the
+  container is killed. Without it the docker provider would stop the container immediately.
+- **Git host support:** GitHub and GitLab must accept pushes to custom refs under `refs/wip/`.
+  This is an operator-checked item: verify it once with a test repo after pushing the templates
+  (`git ls-remote origin 'refs/wip/*'` after a workspace stop).
+
+**Recover WIP work**, from any clone of the repository:
+
+```bash
+git fetch origin 'refs/wip/*:refs/wip/*'
+git log refs/wip/OWNER/WORKSPACE/BRANCH                 # the snapshot is a child of the branch HEAD
+git branch recovered refs/wip/OWNER/WORKSPACE/BRANCH    # or: git diff / git cherry-pick ...
+```
+
+**Cleanup.** Each run deletes the wip refs its own workspace created once they are reachable from
+a remote branch (the work was pushed), or older than 30 days. Only that workspace's refs
+(`refs/wip/OWNER/WORKSPACE/*`) are touched. To remove refs in bulk by hand:
+
+```bash
+git ls-remote origin 'refs/wip/*'
+git push origin --delete refs/wip/OWNER/WORKSPACE/BRANCH
+```
+
+`scripts/wip-autosave.sh` is the canonical copy; the identical `templates/*/wip-autosave.sh`
+copies are refreshed with `cp` (a byte-for-byte check keeps them in sync).
 
 ### Claude Code
 
