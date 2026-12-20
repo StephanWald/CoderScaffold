@@ -3,10 +3,10 @@ gsd_state_version: "1.0"
 milestone: v1.1
 status: Awaiting next milestone
 stopped_at: Phase 04 marked complete (UAT 4/5 live-passed, owner-isolation acknowledged gate). Milestone v1.1 100% complete.
-last_updated: "2026-12-20T06:55:10.966Z"
-last_activity: 2026-12-19
+last_updated: "2026-12-20T09:00:20.456Z"
+last_activity: 2026-12-20
 last_activity_desc: "Completed quick task 261030-94f: tmux auto-attach limited to the Coder browser web terminal (SSH_TTY unset + parent comm coder); coder ssh / herdr / IDE shells bare; CODER_TMUX_AUTOATTACH override; README + herdr note; 9 Dockerfiles (7 public + 2 CoderPrivate). Commits 28e36b2, ac3f9cc, CoderPrivate 6bef074 (rebased from 31e2bfa)."
-state_head: 682b8a9efed905f7eb34b56b499a52a1f1de77d9
+state_head: e55f21465926568cb9cb7c97682888ccd3877537
 progress:
   total_phases: 0
   completed_phases: 0
@@ -31,7 +31,7 @@ See: .planning/PROJECT.md (updated 2026-06-18)
 Phase: Milestone v1.1 complete
 Plan: —
 Status: Awaiting next milestone
-Last activity: 2026-12-20 - Completed quick task 261220-a1u: Opt-in S3 backup + WIP auto-push
+Last activity: 2026-12-20 - Completed quick task 261220-dgr: Configurable CODER_DATA_DIR + data-volume host partitioning docs + check-host.sh
 
 Previous activity: 2026-09-20 — Completed quick task 260920-osn: README gains a "BBj / BBjServices template" section documenting the BBj install-file workflow — place installer `*.jar`s + `certificate.bls` + `playback.properties` in `bbj-assets/` (BBJ_ASSETS_PATH default, mounted ro at /mnt/bbj-assets), then run `./scripts/push-templates.sh` (stages the Dockerfile, regenerates the jars.json dropdown snapshot). Commit d9d1dde.
 
@@ -198,6 +198,7 @@ None. All planned work for milestone v1.1 is complete.
 | 261219-pj0 | Bump all pins to latest stable (Coder v2.39.7, providers, modules, Codex, hc, Python 3.14; Postgres stays 17) | 2026-12-19 | a7c73f4 | [261219-pj0-bump-all-pins-to-latest-stable-across-co](./quick/261219-pj0-bump-all-pins-to-latest-stable-across-co/) |
 | 68 | Devcontainer image to javascript-node:26-trixie (Node 26 LTS, Debian 13) | 2026-12-19 | 6556ee3 | — |
 | 261220-a1u | Opt-in workspace backup to S3 (write-only IAM, Object Lock, age) + WIP auto-push to refs/wip | 2026-12-20 | 682b8a9 | [261220-a1u-opt-in-workspace-backup-to-s3-write-only](./quick/261220-a1u-opt-in-workspace-backup-to-s3-write-only/) |
+| 261220-dgr | Configurable CODER_DATA_DIR + data-volume host partitioning docs + check-host.sh | 2026-12-20 | e55f214 | [261220-dgr-configurable-coder-data-dir-data-volume-](./quick/261220-dgr-configurable-coder-data-dir-data-volume-/) |
 
 ## Deferred Items
 
