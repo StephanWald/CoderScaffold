@@ -20,6 +20,10 @@
 # Only the Coder control plane restarts (brief downtime). Running workspaces are
 # separate containers and are unaffected.
 #
+# Before it changes anything, the script runs scripts/check-host.sh as a warn-only
+# host-layout check (is the Coder data on a separate data volume, see README
+# "Partitioning a new host"). A non-zero result only prints a WARN; it never aborts.
+#
 # Usage:
 #   ./scripts/update-coder.sh <version>     # e.g. ./scripts/update-coder.sh v2.39.8
 #   ./scripts/update-coder.sh               # re-pull/recreate the currently pinned version
@@ -75,7 +79,7 @@ PUSH_TEMPLATES=0
 DRY_RUN=0
 TARGET_VERSION=""
 
-usage() { sed -n '2,54p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//'; }
+usage() { sed -n '2,58p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//'; }
 
 while [[ $# -gt 0 ]]; do
   case "$1" in
@@ -146,6 +150,21 @@ fi
 cd "${PROJECT_ROOT}"
 if [[ ! -f compose.yaml ]]; then
   echo "ERROR: compose.yaml not found in ${PROJECT_ROOT}." >&2; exit 1
+fi
+
+# ---------------------------------------------------------------------------
+# Host layout check (scripts/check-host.sh) — read-only and warn-only: it prints
+# findings and a verdict, and a non-zero exit (1 = warning, 2 = error) never
+# aborts the upgrade. Also runs under --dry-run because it changes nothing.
+# ---------------------------------------------------------------------------
+if [[ -x "${SCRIPT_DIR}/check-host.sh" ]]; then
+  echo "Host layout check (scripts/check-host.sh):"
+  CHECK_HOST_RC=0
+  "${SCRIPT_DIR}/check-host.sh" || CHECK_HOST_RC=$?
+  if [[ "${CHECK_HOST_RC}" -ne 0 ]]; then
+    echo "WARN: scripts/check-host.sh exited ${CHECK_HOST_RC}; continuing the upgrade (see README \"Partitioning a new host\")." >&2
+  fi
+  echo
 fi
 
 # ---------------------------------------------------------------------------
