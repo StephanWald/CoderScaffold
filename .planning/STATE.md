@@ -3,10 +3,10 @@ gsd_state_version: "1.0"
 milestone: v1.1
 status: Awaiting next milestone
 stopped_at: Phase 04 marked complete (UAT 4/5 live-passed, owner-isolation acknowledged gate). Milestone v1.1 100% complete.
-last_updated: "2026-12-20T16:46:31.185Z"
+last_updated: "2026-12-20T17:09:19.294Z"
 last_activity: 2026-12-20
 last_activity_desc: "Completed quick task 261030-94f: tmux auto-attach limited to the Coder browser web terminal (SSH_TTY unset + parent comm coder); coder ssh / herdr / IDE shells bare; CODER_TMUX_AUTOATTACH override; README + herdr note; 9 Dockerfiles (7 public + 2 CoderPrivate). Commits 28e36b2, ac3f9cc, CoderPrivate 6bef074 (rebased from 31e2bfa)."
-state_head: f4cd8bd4bc43300fa0e89fa354598aaff17b2488
+state_head: 68a224b8bd6403481e1bc8255bd2e556e213cc97
 progress:
   total_phases: 0
   completed_phases: 0
@@ -203,6 +203,7 @@ None. All planned work for milestone v1.1 is complete.
 | 72 | Configurable default GitHub login + OIDC button label/icon; buildx >= 0.17 README note (fast, 9938229) | 2026-12-20 | 9938229 | — |
 | 73 | BLS example port 27000 in .env.example and bbj-services docs (fast, efdf91b) | 2026-12-20 | efdf91b | — |
 | 74 | webforJ MCP URL -> https://mcp.webforj.com/mcp in all templates (fast, f4cd8bd) | 2026-12-20 | f4cd8bd | — |
+| 75 | Install official BBj agent plugin bbj@basis-bbj in all templates; bbj-local via managed settings in bbj-services (fast, 68a224b) | 2026-12-20 | 68a224b | — |
 
 ## Deferred Items
 
