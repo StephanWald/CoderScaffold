@@ -16,7 +16,7 @@ never committed to git).
 Before pushing this template you need:
 
 1. **A running BLS license server** — a reachable host:port running the
-   BASIS License Server (BLS). Note the host:port (e.g. `bls.example.com:2002`).
+   BASIS License Server (BLS). Note the host:port (e.g. `bls.example.com:27000`).
 
 2. **A BBj installer JAR** — downloaded from the BasisHub customer portal
    (license-gated). The filename matches `BBj*.jar`.
@@ -82,7 +82,7 @@ Copy `.env.example` to `.env` (gitignored) and fill in the BBjServices section:
 cp .env.example .env
 # Edit .env — set real values for:
 #   BBJ_ASSETS_PATH=./bbj-assets          (or an absolute path)
-#   BBJ_LICENSE_SERVER=bls.example.com:2002
+#   BBJ_LICENSE_SERVER=bls.example.com:27000
 ```
 
 > Never commit real values to `.env.example` or any tracked file.

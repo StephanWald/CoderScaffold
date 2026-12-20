@@ -105,9 +105,9 @@ variable "bbj_context_path" {
 
 # BLS license server host:port — passed as the LICENSE_SERVER Docker build-arg
 # and sed'd into playback.properties at image build time, replacing
-# LICENSE_SERVER_PLACEHOLDER. Example: bls.example.com:2002
+# LICENSE_SERVER_PLACEHOLDER. Example: bls.example.com:27000
 variable "bbj_license_server" {
-  description = "BLS license server host:port (e.g. bls.example.com:2002). Passed as the LICENSE_SERVER Docker build-arg; must be reachable from the Docker host at image build time."
+  description = "BLS license server host:port (e.g. bls.example.com:27000). Passed as the LICENSE_SERVER Docker build-arg; must be reachable from the Docker host at image build time."
   type        = string
   default     = ""
 }
