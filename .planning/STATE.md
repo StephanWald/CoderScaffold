@@ -3,10 +3,10 @@ gsd_state_version: "1.0"
 milestone: v1.1
 status: Awaiting next milestone
 stopped_at: Phase 04 marked complete (UAT 4/5 live-passed, owner-isolation acknowledged gate). Milestone v1.1 100% complete.
-last_updated: "2026-12-21T01:50:51.709Z"
+last_updated: "2026-12-21T03:47:57.352Z"
 last_activity: 2026-12-20
 last_activity_desc: "Completed quick task 261030-94f: tmux auto-attach limited to the Coder browser web terminal (SSH_TTY unset + parent comm coder); coder ssh / herdr / IDE shells bare; CODER_TMUX_AUTOATTACH override; README + herdr note; 9 Dockerfiles (7 public + 2 CoderPrivate). Commits 28e36b2, ac3f9cc, CoderPrivate 6bef074 (rebased from 31e2bfa)."
-state_head: 0917104b07349ec192c5cee47fd7dd87011f8a93
+state_head: 49576da54dd49d58e698b53839e0b7f1c0ae1330
 progress:
   total_phases: 0
   completed_phases: 0
@@ -31,7 +31,7 @@ See: .planning/PROJECT.md (updated 2026-06-18)
 Phase: Milestone v1.1 complete
 Plan: —
 Status: Awaiting next milestone
-Last activity: 2026-12-20 - Completed quick task 261220-ern: Production Caddy reverse proxy (LE wildcard via Route53 DNS-01) + OIDC scopes/telemetry/password-auth config fixes
+Last activity: 2026-12-21 - Completed quick task 261221-5ut: bbj-services BBj version+variant picker with on-demand jar download cache
 
 Previous activity: 2026-09-20 — Completed quick task 260920-osn: README gains a "BBj / BBjServices template" section documenting the BBj install-file workflow — place installer `*.jar`s + `certificate.bls` + `playback.properties` in `bbj-assets/` (BBJ_ASSETS_PATH default, mounted ro at /mnt/bbj-assets), then run `./scripts/push-templates.sh` (stages the Dockerfile, regenerates the jars.json dropdown snapshot). Commit d9d1dde.
 
@@ -205,6 +205,7 @@ None. All planned work for milestone v1.1 is complete.
 | 74 | webforJ MCP URL -> https://mcp.webforj.com/mcp in all templates (fast, f4cd8bd) | 2026-12-20 | f4cd8bd | — |
 | 75 | Install official BBj agent plugin bbj@basis-bbj in all templates; bbj-local via managed settings in bbj-services (fast, 68a224b) | 2026-12-20 | 68a224b | — |
 | 76 | BBj templates: install fontconfig + fonts-dejavu-core + fonts-liberation (Fontconfig head is null) | 2026-12-21 | 0917104 | — |
+| 261221-5ut | bbj-services: BBj version+variant picker with on-demand jar download cache | 2026-12-21 | 49576da | [261221-5ut-bbj-services-switchable-bbj-installer-ch](./quick/261221-5ut-bbj-services-switchable-bbj-installer-ch/) |
 
 ## Deferred Items
 
