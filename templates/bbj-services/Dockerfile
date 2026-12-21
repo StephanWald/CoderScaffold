@@ -2,28 +2,31 @@
 #
 # BBjServices workspace image. Forked from templates/java-fullstack/Dockerfile.
 # Layers a build-time-selected Adoptium JDK, Maven, and Node.js on top of the
-# base image, then bakes in the BasisHub BBj silent install from the operator-
-# supplied build context (BBj*.jar + certificate.bls + this file + playback.properties).
+# base image, then bakes in the BasisHub BBj silent install from a per-jar build
+# context (BBj installer jar + certificate.bls + this file + playback.properties).
 #
-# MULTI-STAGE (space cleanup): the ~1.25 GB BBj installer jar is ADDed and run in
+# MULTI-STAGE (space cleanup): the ~1.25 GB BBj installer jar is COPYed and run in
 # the throwaway `bbjinstall` stage. The `final` stage only COPYs the installed
 # /opt/bbx tree, so the runtime image never carries the jar. (A plain `rm` after
-# ADD would only whiteout the jar, not reclaim its space.) Multi-stage builds work
-# on both the legacy and BuildKit builders — unlike RUN --mount — so this is safe
-# for the kreuzwerker Terraform provider's in-template build as well as the CLI
-# pre-warm script.
+# COPY would only whiteout the jar, not reclaim its space.) Multi-stage builds work
+# on both the legacy and BuildKit builders — unlike the BuildKit-only cache/bind
+# mount form of RUN — so this is safe for the kreuzwerker Terraform provider's
+# in-template build as well as the CLI pre-warm script.
 #
 # Build args (set by main.tf from the workspace parameters and template variables):
 #   BASE_IMAGE      — base image (overridable via workspace_image variable)
 #   JDK             — which JDK to install: adoptium-21 | adoptium-25 (from the jdk parameter)
-#   BBJ_JAR_NAME    — BBj installer jar filename (the jar chosen by the bbj_installer parameter)
+#   BBJ_JAR_NAME    — BBj installer jar filename: the newest build of the chosen
+#                     bbj_version + bbj_variant (resolved by main.tf on every start)
 #   MAVEN_VERSION   — pinned Apache Maven version (3.9.x)
 #   LICENSE_SERVER  — BLS license server host:port, sed'd into playback.properties
 #
-# IMPORTANT: This Dockerfile is version-controlled in the template but is built
-# from the operator-supplied host context folder (BBJ_ASSETS_PATH / /mnt/bbj-assets).
-# The operator MUST ship this file and playback.properties into that context folder
-# alongside BBj*.jar and certificate.bls — see the README for setup instructions.
+# IMPORTANT: this Dockerfile is version-controlled in the template. The build context
+# is NOT a hand-maintained folder: templates/bbj-services/bbj-fetch.sh assembles a
+# per-jar directory (/mnt/bbj-cache/ctx/<jar-stem>-<dockerfile-sha12>/) holding exactly
+# four files — this Dockerfile (copied from the pushed template), playback.properties and
+# certificate.bls (from the read-only /mnt/bbj-assets folder) and the installer jar
+# (hard-linked from the download cache). The three COPY sources below are exactly those files.
 #
 # BBjServices is NOT launched here. The Coder agent init_script is the container
 # entrypoint; BBjServices is started by the agent startup_script in the background.
@@ -265,9 +268,9 @@ RUN printf '%s\n' \
 # ════════════════════════════════════════════════════════════════════════════
 FROM base AS bbjinstall
 
-# The build context is the operator-supplied host folder (BBJ_ASSETS_PATH /
-# /mnt/bbj-assets). The operator must place BBj*.jar + certificate.bls + this
-# Dockerfile + playback.properties into that folder before building.
+# The build context is the per-jar directory prepared by bbj-fetch.sh (see the header):
+# playback.properties and certificate.bls come from the operator's asset folder, the jar
+# from the download cache. BBJ_JAR_NAME is the newest build of the chosen version + variant.
 COPY playback.properties /tmp/playback.properties
 ARG BBJ_JAR_NAME=BBj.jar
 COPY ${BBJ_JAR_NAME} /tmp/BBj.jar

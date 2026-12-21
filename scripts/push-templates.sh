@@ -4,7 +4,14 @@
 # Usage: ./scripts/push-templates.sh
 #
 # Reads CODER_ACCESS_URL and CODER_SESSION_TOKEN from .env (if present).
-# The BBj asset folder is BBJ_ASSETS_PATH, or else CODER_DATA_DIR/bbj-assets, or else ./bbj-assets.
+# The BBj asset folder (certificate.bls + playback.properties) is BBJ_ASSETS_PATH, or else
+# CODER_DATA_DIR/bbj-assets, or else ./bbj-assets. The BBj download cache is BBJ_CACHE_PATH, or
+# else CODER_DATA_DIR/bbj-cache, or else ./bbj-cache.
+#
+# bbj-services: before pushing, the script refreshes <cache>/versions.json (scripts/bbj-versions.sh,
+# which downloads no jar) and snapshots it into templates/bbj-services/bbj-versions.json, which
+# feeds the template's BBj version dropdown (the parameter form can only read pushed template
+# files). BBJ_MIN_VERSION (NN.NN) is passed as the template variable bbj_min_version.
 # If an active Coder session is already detected via `coder whoami`, login is skipped.
 # If not authenticated, the script runs `coder login` using CODER_ACCESS_URL (url, optional)
 # and CODER_SESSION_TOKEN (--token, optional). When no token is set, login requires a TTY
@@ -117,44 +124,22 @@ else
 fi
 
 # ---------------------------------------------------------------------------
-# Dockerfile asset staging — copy templates/bbj-services/Dockerfile into
-# the BBj asset folder (see ASSETS below) so every push refreshes the staged copy.
+# BBj asset check — informational only.
 #
-# WHY THIS IS NECESSARY:
-# The bbj-services workspace image is docker-built with var.bbj_context_path
-# (the operator asset folder, bind-mounted at /mnt/bbj-assets) as the BUILD
-# CONTEXT, using the Dockerfile INSIDE that folder — not the repo copy. If the
-# staged copy drifts from the repo copy (e.g. an operator once ran a manual
-# `cp` and never re-copied after subsequent commits), the image is silently
-# built from the stale staged Dockerfile even though the repo version is current.
-# The template's `dockerfile_sha1 = try(filesha1("${var.bbj_context_path}/Dockerfile"), ...)`
-# trigger picks up the refreshed staged copy and forces an image rebuild on the
-# next workspace start — no main.tf change needed. Auto-staging keeps the two
-# in lockstep.
+# The bbj-services image is built from a per-jar context that the provisioner assembles in
+# the BBj download cache: the Dockerfile comes from the PUSHED TEMPLATE (nothing is staged
+# into the asset folder any more), certificate.bls and playback.properties come from the
+# operator's asset folder. Warn-and-continue: this public script must never block pushes of
+# the non-BBj templates because of a missing BBj asset.
 #
-# Warn-and-continue philosophy: unlike the private script (which blocks on
-# missing assets), this public script must never block pushes of the non-BBj
-# templates due to a missing/unwritable BBj asset folder. All conditions below
-# emit a WARN and continue.
-#
-# The folder is derived exactly like compose.yaml's bind source:
-# BBJ_ASSETS_PATH, then CODER_DATA_DIR/bbj-assets, then ./bbj-assets. Relative
-# values resolve against the repo root because this script has already cd'ed to
-# PROJECT_ROOT, just as compose resolves them against the compose.yaml directory.
+# The folder is derived exactly like compose.yaml's bind source: BBJ_ASSETS_PATH, then
+# CODER_DATA_DIR/bbj-assets, then ./bbj-assets. Relative values resolve against the repo
+# root because this script has already cd'ed to PROJECT_ROOT.
 # ---------------------------------------------------------------------------
 ASSETS="${BBJ_ASSETS_PATH:-${CODER_DATA_DIR:-.}/bbj-assets}"
 if [[ ! -d "${ASSETS}" ]]; then
-  echo "WARN: BBj asset folder (${ASSETS}) does not exist — skipping Dockerfile asset staging. Set BBJ_ASSETS_PATH or CODER_DATA_DIR to point it elsewhere." >&2
-elif [[ ! -w "${ASSETS}" ]]; then
-  echo "WARN: BBj asset folder (${ASSETS}) is not writable — skipping Dockerfile asset staging (fix the ownership, or set BBJ_ASSETS_PATH or CODER_DATA_DIR to another folder)." >&2
-elif [[ ! -f "${PROJECT_ROOT}/templates/bbj-services/Dockerfile" ]]; then
-  echo "WARN: templates/bbj-services/Dockerfile not found — skipping Dockerfile asset staging." >&2
-elif ! cp "${PROJECT_ROOT}/templates/bbj-services/Dockerfile" "${ASSETS}/Dockerfile"; then
-  echo "WARN: could not copy templates/bbj-services/Dockerfile to ${ASSETS}/Dockerfile — skipping Dockerfile asset staging." >&2
+  echo "WARN: BBj asset folder (${ASSETS}) does not exist — the bbj-services image build needs certificate.bls and playback.properties in it. Set BBJ_ASSETS_PATH or CODER_DATA_DIR to point it elsewhere." >&2
 else
-  echo "Staged templates/bbj-services/Dockerfile -> ${ASSETS}/Dockerfile"
-  # Informational prereq check — never blocking (certificate.bls and playback.properties
-  # are operator-supplied; this script does not stage them).
   for _prereq in certificate.bls playback.properties; do
     if [[ ! -f "${ASSETS}/${_prereq}" ]]; then
       echo "WARN: ${ASSETS}/${_prereq} is missing — the bbj-services image build will need it (operator-supplied prerequisite; not staged by this script)." >&2
@@ -163,104 +148,60 @@ else
 fi
 
 # ---------------------------------------------------------------------------
-# jars.json staging — snapshot the jar list into each template that references
-# jars.json, so Coder's dynamic-parameters preview engine can populate the
-# bbj_installer dropdown without needing the /mnt/bbj-assets bind mount.
+# BBj version snapshot — refresh the host's versions.json and copy it into the
+# bbj-services template as bbj-versions.json.
 #
-# Coder >=2.25 evaluates parameter HCL against the PUSHED TEMPLATE FILES only;
-# it cannot read provisioner-side mounts, so fileset(var.bbj_context_path, "*.jar")
-# returns empty in the form and the parameter degrades to a free-text box.
-# The sanctioned fix is to snapshot the jar list into a JSON file at push time.
+# Coder >=2.25 evaluates the workspace-creation form with the dynamic-parameters preview
+# engine, which reads only the PUSHED TEMPLATE FILES; it cannot read the provisioner's
+# /mnt/bbj-cache mount. The bbj_version dropdown is therefore built from this push-time
+# snapshot. (The jar resolution at build time still reads the LIVE versions.json, so new
+# builds of an existing version need no push; a newly branched version appears in the
+# dropdown only after the next push.)
 #
 # Logic:
-#   1. Build a sorted JSON array of the basenames of <BBj asset folder>/*.jar
-#      using plain bash (no jq).
-#   2. For each template dir whose main.tf contains the literal token "jars.json",
-#      write ${dir}jars.json with that array.
-#   3. If the BBj asset folder is missing or has no *.jar files: warn, remove any
-#      stale jars.json from matching template dirs (so the template falls back to
-#      fileset()), and DO NOT block the push.
+#   1. Resolve the cache dir exactly like compose.yaml (BBJ_CACHE_PATH, then
+#      CODER_DATA_DIR/bbj-cache, then ./bbj-cache).
+#   2. Run scripts/bbj-versions.sh --cache-dir to refresh versions.json (no jar is
+#      downloaded). A failure warns and continues with the existing file.
+#   3. When <cache>/versions.json exists and contains "versions", copy it to
+#      templates/bbj-services/bbj-versions.json.
+#   4. Otherwise remove a stale snapshot and warn: the dropdown falls back to free text.
+#   Every branch warns and continues — it never blocks the push of other templates.
+# A stale legacy jar-list snapshot (jars.json) from older script versions is removed.
 # ---------------------------------------------------------------------------
-_generate_jars_json() {
-  # Same expression as ASSETS above (mirrors compose.yaml's bind source).
-  local assets="${BBJ_ASSETS_PATH:-${CODER_DATA_DIR:-.}/bbj-assets}"
-  local jars_count=0
-  local generated_count=0
+_snapshot_bbj_versions() {
+  local tdir="${PROJECT_ROOT}/templates/bbj-services"
+  [[ -d "${tdir}" ]] || return 0
 
-  # Collect matching template dirs (those whose main.tf references jars.json)
-  local matching_dirs=()
-  for _dir in "${PROJECT_ROOT}"/templates/*/; do
-    [[ -f "${_dir}main.tf" ]] || continue
-    if grep -q 'jars\.json' "${_dir}main.tf"; then
-      matching_dirs+=("${_dir}")
-    fi
-  done
+  rm -f "${tdir}/jars.json"
 
-  if [[ "${#matching_dirs[@]}" -eq 0 ]]; then
-    return 0  # No templates reference jars.json — nothing to do
-  fi
-
-  # Build the JSON array using plain bash (no jq)
-  # Nullglob-safe: collect into an array, guard against empty glob expansion
-  local jar_names=()
-  if [[ -d "${assets}" ]]; then
-    for _jar in "${assets}"/*.jar; do
-      [[ -f "${_jar}" ]] && jar_names+=("$(basename "${_jar}")")
-    done
-  fi
-
-  if [[ "${#jar_names[@]}" -gt 0 ]]; then
-    # Sort the names
-    local sorted_names
-    sorted_names="$(printf '%s\n' "${jar_names[@]}" | LC_ALL=C sort)"
-
-    # Build JSON array string — escape \ then " for correctness
-    local json="["
-    local first=1
-    while IFS= read -r name; do
-      local escaped="${name//\\/\\\\}"
-      escaped="${escaped//\"/\\\"}"
-      if [[ "${first}" -eq 1 ]]; then
-        json="${json}\"${escaped}\""
-        first=0
-      else
-        json="${json},\"${escaped}\""
-      fi
-    done <<< "${sorted_names}"
-    json="${json}]"
-    jars_count="${#jar_names[@]}"
-
-    # Write jars.json into each matching template dir
-    for _dir in "${matching_dirs[@]}"; do
-      local tname
-      tname="$(basename "${_dir%/}")"
-      printf '%s\n' "${json}" > "${_dir}jars.json"
-      echo "Generated ${tname}/jars.json (${jars_count} jar(s))"
-      generated_count=$((generated_count + 1))
-    done
-  else
-    # No jars — warn and remove any stale jars.json
-    if [[ ! -d "${assets}" ]]; then
-      echo "WARN: BBj asset folder (${assets}) does not exist — skipping jars.json generation; the dynamic-parameters form will degrade to free-text for bbj_installer. Set BBJ_ASSETS_PATH or CODER_DATA_DIR to point it elsewhere." >&2
+  local cache="${BBJ_CACHE_PATH:-${CODER_DATA_DIR:-.}/bbj-cache}"
+  local out
+  if [[ -x "${SCRIPT_DIR}/bbj-versions.sh" ]]; then
+    if out="$("${SCRIPT_DIR}/bbj-versions.sh" --cache-dir "${cache}")"; then
+      printf '%s\n' "${out}" | tail -n 1
     else
-      echo "WARN: BBj asset folder (${assets}) contains no *.jar files — skipping jars.json generation. Set BBJ_ASSETS_PATH or CODER_DATA_DIR to point it elsewhere." >&2
+      echo "WARN: scripts/bbj-versions.sh failed — continuing with the existing ${cache}/versions.json (if any)." >&2
     fi
-    for _dir in "${matching_dirs[@]}"; do
-      local tname
-      tname="$(basename "${_dir%/}")"
-      if [[ -f "${_dir}jars.json" ]]; then
-        rm -f "${_dir}jars.json"
-        echo "Removed stale ${tname}/jars.json (no jars available; template falls back to fileset())" >&2
-      fi
-    done
+  else
+    echo "WARN: ${SCRIPT_DIR}/bbj-versions.sh is missing or not executable — skipping the versions.json refresh." >&2
   fi
 
-  if [[ "${generated_count}" -gt 0 ]]; then
-    echo "jars.json staged: ${generated_count} template dir(s) updated (${jars_count} jar(s) each)"
+  if [[ -f "${cache}/versions.json" ]] && grep -q '"versions"' "${cache}/versions.json"; then
+    if cp "${cache}/versions.json" "${tdir}/bbj-versions.json"; then
+      local count
+      count="$(grep -c '^    "[0-9]*": {' "${tdir}/bbj-versions.json" || true)"
+      echo "Snapshotted ${cache}/versions.json -> bbj-services/bbj-versions.json (${count} version(s))"
+    else
+      echo "WARN: could not copy ${cache}/versions.json into the bbj-services template — the version dropdown may be stale." >&2
+    fi
+  else
+    rm -f "${tdir}/bbj-versions.json"
+    echo "WARN: ${cache}/versions.json does not exist yet — the bbj-services version dropdown falls back to free text. Create the cache dir (owned by uid 1000) and run scripts/bbj-versions.sh, then push again." >&2
   fi
 }
 
-_generate_jars_json
+_snapshot_bbj_versions
 
 # ---------------------------------------------------------------------------
 # Self-test script staging — copy the canonical scripts/claude-share-selftest.sh
@@ -434,6 +375,10 @@ for dir in "${PROJECT_ROOT}"/templates/*/; do
         push_args+=("--variable" "bbj_license_server=${BBJ_LICENSE_SERVER}")
       else
         echo "WARN: BBJ_LICENSE_SERVER is not set in .env — ${name} will build with an EMPTY BLS server; BBjServices will report 'No license servers are configured' at runtime." >&2
+      fi
+      # Oldest BBj version offered in the version dropdown (NN.NN); the template default is 24.00.
+      if [[ -n "${BBJ_MIN_VERSION:-}" ]]; then
+        push_args+=("--variable" "bbj_min_version=${BBJ_MIN_VERSION}")
       fi
       ;;
   esac

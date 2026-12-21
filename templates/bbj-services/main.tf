@@ -4,9 +4,14 @@
 # with a live BBjServices instance running on port 8888.
 #
 # Forked from templates/java-fullstack/main.tf. BBj-specific changes:
-#   - build context is the operator-supplied host asset folder (var.bbj_context_path)
+#   - the BBj installer is chosen by VERSION + VARIANT (mutable parameters), not by jar:
+#     every start resolves the NEWEST build of that version, downloads it once into a
+#     shared host cache (scripts/bbj-versions.sh writes versions.json, bbj-fetch.sh
+#     downloads) and rebuilds the image only when the resolved jar changed
+#   - the image builds from a minimal per-jar context under the cache (Dockerfile from
+#     this template, certificate.bls + playback.properties from the read-only asset
+#     folder, the jar hard-linked from the cache) instead of the whole asset folder
 #   - LICENSE_SERVER build-arg is injected from var.bbj_license_server
-#   - BBj installer JAR is selected from jars discovered in the asset folder (fileset)
 #   - JDK is chosen from a static Adoptium 21/25 picker (mutable = false)
 #   - BBjServices is started by its own coder_script.bbjservices resource
 #     (detached nohup, 120s readiness wait, exits clean) instead of a startup_script background job
@@ -14,22 +19,30 @@
 #
 # Workspace parameters (prompted in the Coder UI at create time):
 #   git_repo      — optional Git URL to clone into the workspace; editors open it
-#   bbj_installer — which BBj installer JAR to bake (discovered from the asset folder)
+#   bbj_version   — BBj version: a cloud version (rc / stable marked) or the nightly 000 (mutable)
+#   bbj_variant   — BBj, BBj + Barista + Demos, or BBj + Barista + Add-ons + Demos (mutable)
 #   jdk           — Adoptium JDK 21 or 25 (static picker, mutable = false)
 #
 # Requires:
-#   - Coder server running (compose.yaml) with BBJ_ASSETS_PATH bind-mounted at /mnt/bbj-assets
+#   - Coder server running (compose.yaml) with BBJ_ASSETS_PATH bind-mounted read-only at
+#     /mnt/bbj-assets (certificate.bls + playback.properties only) and BBJ_CACHE_PATH
+#     bind-mounted read-write at /mnt/bbj-cache (owned by uid 1000)
+#   - the host cron job scripts/bbj-versions.sh (writes /mnt/bbj-cache/versions.json) and
+#     scripts/bbj-cache-cleanup.sh (weekly cache cleanup); see the README
 #   - CODER_ACCESS_URL set to a reachable address
 #   - CODER_WILDCARD_ACCESS_URL set for subdomain app routing (see FLAG-01 in README)
-#   - Operator must copy this Dockerfile + playback.properties into BBJ_ASSETS_PATH
-#     alongside BBj*.jar and certificate.bls before running coder templates push
+#   - scripts/push-templates.sh pushes the template; it snapshots versions.json into
+#     bbj-versions.json (the version dropdown is built from that push-time snapshot)
 #
 # Resources:
-#   coder_agent      — workspace agent (always present; no count)
-#   coder_script     — BBjServices launch (detached nohup, 120s readiness wait, exits)
-#   docker_volume    — persistent /home/coder (survives stop/start)
-#   docker_image     — workspace image (built from operator host context)
-#   docker_container — ephemeral workspace container (count = start_count)
+#   coder_agent             — workspace agent (always present; no count)
+#   coder_script            — BBjServices launch (detached nohup, 120s readiness wait, exits)
+#   docker_volume           — persistent /home/coder (survives stop/start)
+#   terraform_data.bbj_fetch — start only: bbj-fetch.sh downloads the jar once + builds the context
+#   docker_image            — workspace image (built from the per-jar context in the cache)
+#   terraform_data.bbj_pin  — start only: records the jar of the built image (stop reuses it)
+#   docker_container        — ephemeral workspace container (count = start_count)
+#   coder_metadata          — resolved BBj version, variant, build, date, source
 #   module code-server        — browser VS Code (Claude Code extension pre-installed)
 #   module jetbrains-gateway  — IntelliJ IDEA (Gateway)
 #   module claude-code        — Claude Code CLI + auth wiring
@@ -94,13 +107,36 @@ variable "maven_version" {
   default     = "3.9.16"
 }
 
-# BBj build context — the host folder bind-mounted into the coder service at
-# /mnt/bbj-assets. The operator must place BBj*.jar + certificate.bls +
-# the template's Dockerfile + playback.properties in this folder before pushing.
-variable "bbj_context_path" {
-  description = "Docker build context for the BBjServices image: the host folder (bind-mounted at /mnt/bbj-assets) holding BBj*.jar, certificate.bls, this Dockerfile, and playback.properties."
+# BBj license assets — the host folder bind-mounted READ-ONLY into the coder service at
+# /mnt/bbj-assets. It holds only certificate.bls and playback.properties; bbj-fetch.sh
+# copies both into the per-jar build context. The Dockerfile comes from this template.
+variable "bbj_assets_path" {
+  description = "Read-only source of certificate.bls and playback.properties: the host folder bind-mounted at /mnt/bbj-assets."
   type        = string
   default     = "/mnt/bbj-assets"
+}
+
+# BBj download cache — the host folder bind-mounted READ-WRITE into the coder service at
+# /mnt/bbj-cache (owned by uid 1000). Holds versions.json (written by the host job
+# scripts/bbj-versions.sh), the cached installer jars, the per-jar build contexts and the
+# per-workspace pins (see templates/bbj-services/bbj-fetch.sh for the layout).
+variable "bbj_cache_path" {
+  description = "Read-write BBj download cache (versions.json, jars, build contexts, pins): the host folder bind-mounted at /mnt/bbj-cache."
+  type        = string
+  default     = "/mnt/bbj-cache"
+}
+
+# Oldest BBj version offered in the bbj_version dropdown (NN.NN form). The nightly build
+# (000) is always offered. scripts/push-templates.sh passes BBJ_MIN_VERSION from .env.
+variable "bbj_min_version" {
+  description = "Oldest BBj version offered in the version dropdown, NN.NN form (e.g. 24.00). The nightly build (000) is always offered."
+  type        = string
+  default     = "24.00"
+
+  validation {
+    condition     = can(regex("^[0-9]{2}\\.[0-9]{2}$", var.bbj_min_version))
+    error_message = "bbj_min_version must have the form NN.NN, for example 24.00."
+  }
 }
 
 # BLS license server host:port — passed as the LICENSE_SERVER Docker build-arg
@@ -224,38 +260,59 @@ data "coder_parameter" "git_repo" {
   order        = 1
 }
 
-# BBj installer JAR selection — build-time, mutable = false (a different JAR is a
-# new workspace). The workspace-creation form is populated from the push-time
-# jars.json snapshot (written by scripts/push-templates.sh into this template
-# directory). Coder >=2.25 evaluates the form with the dynamic-parameters preview
-# engine, which reads only the pushed template files — it cannot read the
-# provisioner's /mnt/bbj-assets bind mount — so fileset() alone would return empty
-# in the form and degrade the parameter to a free-text box. jars.json solves this.
-#
-# Two caveats:
-#   (a) Staging a NEW JAR requires RE-RUNNING scripts/push-templates.sh so the
-#       new file is captured in the jars.json snapshot. The JAR is immediately
-#       buildable via free-text / API either way, but the dropdown only reflects
-#       the snapshot at the time of the last push.
-#   (b) Deleting a JAR from the asset folder orphans any existing workspace that
-#       selected it — its next rebuild fails "value must be one of options". Keep
-#       JARs staged as long as any workspace references them.
-data "coder_parameter" "bbj_installer" {
-  name         = "bbj_installer"
-  display_name = "BBj installer JAR"
-  description  = "BBj installer JAR to bake into the workspace image. Options are populated from the push-time jars.json snapshot (generated by scripts/push-templates.sh from the /mnt/bbj-assets folder). A different installer requires a new workspace. Re-run push-templates.sh after staging a new JAR to refresh the dropdown."
+# BBj version — MUTABLE: a restart picks up the newest build of the chosen version, and a
+# different version takes effect on the next start (the image is rebuilt only when the
+# resolved jar differs). The options come from the PUSH-TIME snapshot bbj-versions.json
+# (written by scripts/push-templates.sh from the host's versions.json): Coder >=2.25
+# evaluates this form with the dynamic-parameters preview engine, which reads only the
+# PUSHED TEMPLATE FILES — it cannot read the provisioner's /mnt/bbj-cache — so the list of
+# versions is as fresh as the last push (a newly branched version appears after a re-push).
+# The jar resolution at build time reads the LIVE /mnt/bbj-cache/versions.json instead, so
+# new builds of an existing version are picked up without a push (see local.bbj_jar).
+# No snapshot (never pushed with a populated cache) = no options = a free-text box that
+# still goes through the same jar lookup.
+data "coder_parameter" "bbj_version" {
+  name         = "bbj_version"
+  display_name = "BBj version"
+  description  = "BBj version to run. Each start uses the newest build of the chosen version: a version that is still moving (the release candidate, the nightly build) is re-downloaded and the image rebuilt when a new build appeared; a finished version is reused from the cache. A different version or variant takes effect on the next start. The list is a snapshot from the last scripts/push-templates.sh run."
   type         = "string"
-  default      = try(local.bbj_jar_options[0], "")
-  mutable      = false
+  default      = local.bbj_version_default
+  mutable      = true
   icon         = "/icon/java.svg"
   order        = 2
 
   dynamic "option" {
-    for_each = local.bbj_jar_options
+    for_each = local.bbj_version_list
     content {
-      name  = option.value
+      name  = local.bbj_version_labels[option.value]
       value = option.value
     }
+  }
+}
+
+# BBj variant — MUTABLE, same semantics as the version. The BBj-only installer is the
+# smallest; the Barista and demos variants add the sample applications.
+data "coder_parameter" "bbj_variant" {
+  name         = "bbj_variant"
+  display_name = "BBj variant"
+  description  = "Which BBj installer to use for the chosen version. Takes effect on the next start (the image is rebuilt when the resolved installer changes)."
+  type         = "string"
+  default      = "BBjBaristaDemos"
+  mutable      = true
+  icon         = "/icon/java.svg"
+  order        = 3
+
+  option {
+    name  = "BBj only"
+    value = "BBj"
+  }
+  option {
+    name  = "BBj + Barista + Demos"
+    value = "BBjBaristaDemos"
+  }
+  option {
+    name  = "BBj + Barista + Add-ons + Demos"
+    value = "BBjBaristaAddonDemos"
   }
 }
 
@@ -271,7 +328,7 @@ data "coder_parameter" "jdk" {
   default      = "adoptium-25"
   mutable      = false
   icon         = "/icon/java.svg"
-  order        = 3
+  order        = 4
 
   option {
     name  = "Adoptium (Temurin) JDK 21 — LTS"
@@ -296,7 +353,7 @@ data "coder_parameter" "case_insensitive_project" {
   default      = "false"
   mutable      = false
   icon         = "/icon/folder.svg"
-  order        = 4
+  order        = 5
 }
 
 # Size of the casefold loopback image in gigabytes. Only used when
@@ -313,7 +370,7 @@ data "coder_parameter" "case_insensitive_size_gb" {
   default      = "20"
   mutable      = false
   icon         = "/icon/folder.svg"
-  order        = 5
+  order        = 6
 }
 
 # ── Providers ─────────────────────────────────────────────────────────────────
@@ -342,30 +399,110 @@ locals {
   repo_name      = local.repo_url != "" ? replace(basename(local.repo_url), ".git", "") : ""
   project_folder = local.repo_name != "" ? "/home/coder/${local.repo_name}" : "/home/coder"
 
-  # ── Ad-hoc BBj jar + JDK selection ───────────────────────────────────────
-  # PRIMARY source: push-script-generated jars.json snapshot (inside the
-  # template files). Coder >=2.25 evaluates the workspace-creation form with
-  # the dynamic-parameters preview engine, which reads only the PUSHED TEMPLATE
-  # FILES — it cannot access the provisioner's /mnt/bbj-assets bind mount.
-  # scripts/push-templates.sh writes jars.json (sorted JSON array of *.jar
-  # basenames) into this template directory at push time so the form can
-  # populate the bbj_installer dropdown correctly.
-  #
-  # FALLBACK: when jars.json is absent (provisioner-side plans still have the
-  # bind mount), try() falls through to fileset() over var.bbj_context_path.
-  # The form then degrades to free-text entry — same failure mode as before,
-  # and as the image build itself (which also requires the folder).
-  #
-  # Deleting a JAR from the asset folder and re-pushing orphans any workspace
-  # that selected it — its next rebuild fails "value must be one of options".
-  # Keep JARs staged as long as any workspace references them.
-  bbj_jar_options = try(sort(jsondecode(file("${path.module}/jars.json"))), sort(fileset(var.bbj_context_path, "*.jar")))
+  # ── BBj version list (push-time snapshot) ────────────────────────────────
+  # bbj_versions snapshot = bbj-versions.json inside the TEMPLATE FILES, written by
+  # scripts/push-templates.sh (a copy of the host's versions.json). The dynamic-
+  # parameters preview engine that renders the creation form reads only pushed template
+  # files, never /mnt, so the dropdown can only be as fresh as the last push. Missing
+  # snapshot -> {} -> an empty option list -> the parameter degrades to free text.
+  bbj_snapshot = try(jsondecode(file("${path.module}/bbj-versions.json")), {})
 
-  # A docker-tag-safe slug derived from the jar filename and JDK gives each
-  # jar/JDK pairing a distinct image name and rebuild trigger, so changing
-  # either parameter forces a full image rebuild without colliding with the
-  # cached image from a different pairing.
-  bbj_slug = "${lower(replace(replace(data.coder_parameter.bbj_installer.value, ".jar", ""), "/[^a-zA-Z0-9_.-]/", "-"))}-${data.coder_parameter.jdk.value}"
+  # The live file, read at plan time on the provisioner (which has the cache mounted).
+  bbj_live = try(jsondecode(file("${var.bbj_cache_path}/versions.json")), {})
+
+  # "24.00" -> 2400; versions are fixed-width 4-digit keys, so lexical sort order equals
+  # numeric order.
+  bbj_min_number        = tonumber(replace(var.bbj_min_version, ".", ""))
+  bbj_snapshot_versions = try(keys(local.bbj_snapshot.versions), [])
+  bbj_numbered_versions = [for v in local.bbj_snapshot_versions : v if can(regex("^[0-9]{4}$", v)) && tonumber(v) >= local.bbj_min_number]
+
+  # Newest first, then the nightly build.
+  bbj_version_list = concat(
+    reverse(sort(local.bbj_numbered_versions)),
+    contains(local.bbj_snapshot_versions, "000") ? ["000"] : []
+  )
+
+  # rc = highest real version, stable = second highest (computed by bbj-versions.sh).
+  bbj_snap_rc     = try(local.bbj_snapshot.rc, "")
+  bbj_snap_stable = try(local.bbj_snapshot.stable, "")
+  bbj_version_labels = {
+    for v in local.bbj_version_list : v => (
+      v == "000" ? "Nightly trunk build (000)" :
+      "${substr(v, 0, 2)}.${substr(v, 2, 2)}${v == local.bbj_snap_rc ? " (release candidate)" : (v == local.bbj_snap_stable ? " (stable)" : "")}"
+    )
+  }
+
+  # Default: the stable version when it is offered, else the first option, else the nightly.
+  bbj_version_default = contains(local.bbj_version_list, local.bbj_snap_stable) ? local.bbj_snap_stable : try(local.bbj_version_list[0], "000")
+
+  # ── BBj jar resolution (per start; stop reuses the pin) ───────────────────
+  # CH-2: for the chosen version + variant the jar is the NEWEST build of that version, so
+  # a moving version (nightly, release candidate) yields a new jar NAME over time, and the
+  # jar name is the image rebuild trigger. Sources, in order, on a START:
+  #   1. live      /mnt/bbj-cache/versions.json (always current; the preview engine cannot
+  #                read it, the provisioner can)
+  #   2. pin       the jar of the image last built for THIS workspace, when it belongs to
+  #                the same version and variant (the "_" keeps BBj from matching
+  #                BBjBaristaDemos)
+  #   3. snapshot  the push-time snapshot
+  # On a STOP (or delete) the pin wins: docker_image has no count, so every stop build
+  # re-plans it. Re-resolving from the live file there would turn a new nightly build into
+  # a 1.5 GB download plus image build in the middle of the autostop. The pin is written
+  # after each successful build by terraform_data.bbj_pin. Residual risk: a stop with a
+  # missing pin AND a moved version fails (the build context is missing); the next start
+  # recovers.
+  bbj_ver = data.coder_parameter.bbj_version.value
+  bbj_var = data.coder_parameter.bbj_variant.value
+
+  jar_live     = try(local.bbj_live.versions[local.bbj_ver][local.bbj_var].jar, "")
+  jar_snapshot = try(local.bbj_snapshot.versions[local.bbj_ver][local.bbj_var].jar, "")
+  jar_pinned   = try(trimspace(file("${var.bbj_cache_path}/pins/${data.coder_workspace.me.id}")), "")
+  pin_matches  = startswith(local.jar_pinned, "${local.bbj_var}${local.bbj_ver}_")
+
+  jar_start = (
+    local.jar_live != "" ? local.jar_live :
+    local.pin_matches ? local.jar_pinned :
+    local.jar_snapshot
+  )
+  jar_start_source = (
+    local.jar_live != "" ? "live" :
+    local.pin_matches ? "pin" :
+    local.jar_snapshot != "" ? "snapshot" : "none"
+  )
+
+  bbj_on_start = data.coder_workspace.me.start_count == 1
+  bbj_jar      = (!local.bbj_on_start && local.jar_pinned != "") ? local.jar_pinned : local.jar_start
+  bbj_jar_source = (
+    (!local.bbj_on_start && local.jar_pinned != "") ? "pin" : local.jar_start_source
+  )
+
+  bbj_dockerfile_sha1 = filesha1("${path.module}/Dockerfile")
+
+  # Per-jar build context inside the cache: bbj-fetch.sh fills it with exactly the
+  # Dockerfile, playback.properties, certificate.bls and the (hard-linked) jar. The
+  # Dockerfile hash in the name keeps two template versions from racing on one
+  # shared Dockerfile. kreuzwerker/docker 4.7.0 does not touch build.context at plan
+  # time (it is opened in Create only), so the directory may be created by the
+  # fetch step at apply time.
+  bbj_ctx_dir = "${var.bbj_cache_path}/ctx/${trimsuffix(local.bbj_jar, ".jar")}-${substr(local.bbj_dockerfile_sha1, 0, 12)}"
+
+  # A docker-tag-safe slug derived from the resolved jar filename and JDK gives each
+  # jar/JDK pairing a distinct image name and rebuild trigger.
+  bbj_slug = "${lower(replace(replace(local.bbj_jar, ".jar", ""), "/[^a-zA-Z0-9_.-]/", "-"))}-${data.coder_parameter.jdk.value}"
+
+  # Metadata for the workspace page (coder_metadata.bbj).
+  bbj_rc_now     = try(local.bbj_live.rc, local.bbj_snap_rc)
+  bbj_stable_now = try(local.bbj_live.stable, local.bbj_snap_stable)
+  bbj_label = (
+    local.bbj_ver == "000" ? "Nightly trunk build (000)" :
+    "${substr(local.bbj_ver, 0, 2)}.${substr(local.bbj_ver, 2, 2)}${local.bbj_ver == local.bbj_rc_now ? " (release candidate)" : (local.bbj_ver == local.bbj_stable_now ? " (stable)" : "")}"
+  )
+  bbj_jar_stamp = try(regex("_([0-9]{2})-([0-9]{2})-([0-9]{4})_([0-9]{2})([0-9]{2})\\.jar$", local.bbj_jar), null)
+  bbj_built = (
+    (local.jar_live != "" && local.bbj_jar == local.jar_live) ?
+    try(local.bbj_live.versions[local.bbj_ver][local.bbj_var].built, "unknown") :
+    try(format("%s-%s-%s %s:%s", local.bbj_jar_stamp[2], local.bbj_jar_stamp[0], local.bbj_jar_stamp[1], local.bbj_jar_stamp[3], local.bbj_jar_stamp[4]), "unknown")
+  )
 
   # Claude Code install gate (quick 261219-p0b). Passed to module "claude-code"
   # as pre_install_script: the module's coder-utils wrapper runs it as its own
@@ -904,47 +1041,101 @@ resource "docker_volume" "home_volume" {
 # would be destroyed on `coder delete`; an unmanaged, named Docker volume is the
 # correct model — Docker creates it on demand and never auto-removes it.
 
-# ── Workspace image (built from operator host context) ────────────────────────
+# ── BBj jar fetch (start only) ────────────────────────────────────────────────
 #
-# The build context is the operator-supplied host asset folder (var.bbj_context_path,
-# default /mnt/bbj-assets), which is bind-mounted into the coder service via compose.yaml.
-# The operator must copy this Dockerfile + playback.properties into that folder
-# alongside the version jars (e.g. BBj-25.12.jar) and certificate.bls before running
-# coder templates push.
+# Runs bbj-fetch.sh on the provisioner on every START (the resource is created anew per
+# start because count follows start_count). On a cache hit it makes no network call and
+# only refreshes the last-use markers; on a miss it downloads the resolved jar ONCE into
+# the shared cache (mkdir lock, temp file + rename, size check, completion marker). Either
+# way the per-jar build context exists afterwards, before docker_image needs it — also
+# when the image was pruned and has to be rebuilt. A jar that cannot be resolved fails
+# HERE, loudly and with the remedy, at apply time (never as a plan-time precondition, so a
+# template push cannot fail on an empty cache). The jar name reaches the script only
+# through the environment, never inside a command string.
+resource "terraform_data" "bbj_fetch" {
+  count            = data.coder_workspace.me.start_count
+  triggers_replace = [local.bbj_jar, local.bbj_ctx_dir]
+
+  provisioner "local-exec" {
+    interpreter = ["/bin/sh", "${abspath(path.module)}/bbj-fetch.sh"]
+    command     = "fetch"
+    environment = {
+      BBJ_JAR        = local.bbj_jar
+      BBJ_JAR_SOURCE = local.bbj_jar_source
+      BBJ_VERSION    = local.bbj_ver
+      BBJ_VARIANT    = local.bbj_var
+      BBJ_CACHE_DIR  = var.bbj_cache_path
+      BBJ_ASSETS_DIR = var.bbj_assets_path
+      BBJ_DOCKERFILE = abspath("${path.module}/Dockerfile")
+      BBJ_CTX_DIR    = local.bbj_ctx_dir
+    }
+  }
+}
+
+# ── Workspace image (built from the per-jar context in the cache) ─────────────
 #
-# Triggers include the selected BBj stack (BBj version + JDK), license server, and JAR
-# checksum so any change to those values forces a full image rebuild (and re-runs the
-# BBj install).
+# The build context is ctx/<jar-stem>-<dockerfile-sha12>/ under the cache, prepared by
+# terraform_data.bbj_fetch: the template Dockerfile, playback.properties and
+# certificate.bls (from the read-only asset folder) and the jar (hard link into the cache).
+# /mnt/bbj-assets itself is no longer a build context. The resolved jar name (local.bbj_jar)
+# is the rebuild trigger together with the Dockerfile, JDK, Maven, license server and
+# platform, so a new build of a moving version rebuilds the image and an unchanged
+# version never does.
 
 resource "docker_image" "main" {
   name = "coder-${data.coder_workspace.me.id}-bbj-${local.bbj_slug}"
 
   build {
-    context    = var.bbj_context_path
+    context    = local.bbj_ctx_dir
     dockerfile = "Dockerfile"
     platform   = var.bbj_platform
     build_args = {
       BASE_IMAGE     = var.workspace_image
       JDK            = data.coder_parameter.jdk.value
-      BBJ_JAR_NAME   = data.coder_parameter.bbj_installer.value
+      BBJ_JAR_NAME   = local.bbj_jar
       MAVEN_VERSION  = var.maven_version
       LICENSE_SERVER = var.bbj_license_server
     }
   }
 
   triggers = {
-    # Use try() so terraform validate succeeds when the asset folder is absent;
-    # a real JAR or Dockerfile change in the context folder forces a rebuild.
-    dockerfile_sha1 = try(filesha1("${var.bbj_context_path}/Dockerfile"), filesha1("${path.module}/Dockerfile"))
+    dockerfile_sha1 = local.bbj_dockerfile_sha1
+    bbj_jar         = local.bbj_jar
     slug            = local.bbj_slug
     jdk             = data.coder_parameter.jdk.value
     maven_version   = var.maven_version
     license_server  = var.bbj_license_server
     platform        = var.bbj_platform
-    bbj_jar_sha1    = try(filesha1("${var.bbj_context_path}/${data.coder_parameter.bbj_installer.value}"), "no-jar")
   }
 
-  keep_locally = true
+  # false: a moving version (nightly, release candidate) yields a new multi-GB image for
+  # every new build; with keep_locally = true every replaced image would stay on the host
+  # forever. false removes a replaced image and the image of a deleted workspace. (The
+  # first replacement after this template update still keeps the old image once: the
+  # destroy uses the prior state, which has keep_locally = true.)
+  keep_locally = false
+
+  depends_on = [terraform_data.bbj_fetch]
+}
+
+# ── BBj pin (start only) ──────────────────────────────────────────────────────
+#
+# After a successful build, record the jar of the image that was ACTUALLY built for this
+# workspace. The stop and delete builds read it (local.jar_pinned) so a stop never
+# re-resolves, downloads or rebuilds. Created anew on every start (count = start_count).
+resource "terraform_data" "bbj_pin" {
+  count            = data.coder_workspace.me.start_count
+  triggers_replace = [docker_image.main.image_id, local.bbj_jar]
+
+  provisioner "local-exec" {
+    interpreter = ["/bin/sh", "${abspath(path.module)}/bbj-fetch.sh"]
+    command     = "pin"
+    environment = {
+      BBJ_JAR          = local.bbj_jar
+      BBJ_CACHE_DIR    = var.bbj_cache_path
+      BBJ_WORKSPACE_ID = data.coder_workspace.me.id
+    }
+  }
 }
 
 # ── Workspace container ───────────────────────────────────────────────────────
@@ -1067,6 +1258,36 @@ resource "docker_container" "workspace" {
   labels {
     label = "coder.workspace_name"
     value = data.coder_workspace.me.name
+  }
+}
+
+# ── BBj build metadata (workspace page) ───────────────────────────────────────
+#
+# Shows which BBj the running workspace was built from: the version label, variant,
+# resolved jar, its build date and where the jar name was resolved from.
+resource "coder_metadata" "bbj" {
+  count       = data.coder_workspace.me.start_count
+  resource_id = docker_container.workspace[0].id
+
+  item {
+    key   = "BBj version"
+    value = local.bbj_label
+  }
+  item {
+    key   = "BBj variant"
+    value = local.bbj_var
+  }
+  item {
+    key   = "BBj build"
+    value = local.bbj_jar
+  }
+  item {
+    key   = "Build date"
+    value = local.bbj_built
+  }
+  item {
+    key   = "Resolved from"
+    value = local.bbj_jar_source
   }
 }
 
