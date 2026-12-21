@@ -69,6 +69,7 @@ live) and the `CODER_DATA_DIR` variable (the host folders this scaffold bind-mou
 | Database dumps | `$CODER_DATA_DIR/backups/` | `CODER_DATA_DIR` |
 | S3 staging and lock | `$CODER_DATA_DIR/backups/s3-staging/` | `CODER_DATA_DIR` (`BACKUP_STAGING_DIR` wins for the staging dir) |
 | BBj assets | `$CODER_DATA_DIR/bbj-assets/` | `CODER_DATA_DIR` (`BBJ_ASSETS_PATH` wins) |
+| BBj download cache (`versions.json`, installer jars) | `$CODER_DATA_DIR/bbj-cache/` | `CODER_DATA_DIR` (`BBJ_CACHE_PATH` wins) |
 | This repo and `.env` | wherever you cloned it | small; may stay on `/` |
 
 No template change is needed, because every workspace volume is a Docker named volume: pointing Docker's
@@ -81,7 +82,8 @@ storage at the data volume moves all of them at once.
 ├── docker/                  # Docker data-root: named volumes, and images with the classic driver
 ├── containerd/              # containerd root: images and layers with the containerd image store
 ├── backups/                 # CODER_DATA_DIR/backups: pg_dump files, s3-staging/, the lock
-├── bbj-assets/              # CODER_DATA_DIR/bbj-assets: BBj jars, certificate.bls, playback.properties
+├── bbj-assets/              # CODER_DATA_DIR/bbj-assets: certificate.bls, playback.properties
+├── bbj-cache/               # CODER_DATA_DIR/bbj-cache: versions.json, cached BBj installer jars (uid 1000)
 └── postgres/                # optional: CODER_PG_DATA_DIR bind mount, fresh installs only
 ```
 
@@ -176,16 +178,23 @@ CODER_DATA_DIR=/srv/coder
 
 Create the folders owned by the operator user who runs the scripts and cron jobs. Keep `backups/` at mode
 700 (dumps hold every secret; `backup.sh` already writes them with mode 600), and keep `bbj-assets/`
-readable by the `coder` container:
+readable by the `coder` container. The BBj download cache is the one folder the `coder` container
+**writes** to, so it must be owned by uid 1000 (the `coder` user in the container):
 
 ```bash
 sudo install -d -o "$USER" -g "$USER" -m 700 /srv/coder/backups
 sudo install -d -o "$USER" -g "$USER" -m 755 /srv/coder/bbj-assets
+sudo install -d -o 1000 -g 1000 -m 755 /srv/coder/bbj-cache
 ```
+
+Run the two BBj cron jobs (see [BBj / BBjServices template](#bbj--bbjservices-template)) as that user
+(`ubuntu` is uid 1000 on Ubuntu EC2 AMIs) or as root, so they can write `versions.json` and delete
+cached jars.
 
 Precedence, from most to least specific:
 
 - **BBj assets:** `BBJ_ASSETS_PATH`, then `$CODER_DATA_DIR/bbj-assets`, then `./bbj-assets`.
+- **BBj download cache:** `BBJ_CACHE_PATH`, then `$CODER_DATA_DIR/bbj-cache`, then `./bbj-cache`.
 - **Backups** (DB dumps, S3 lock): `$CODER_DATA_DIR/backups`, default `./backups`. There is no separate override.
 - **S3 staging:** `BACKUP_STAGING_DIR`, then `$CODER_DATA_DIR/backups/s3-staging`.
 - **Postgres:** `CODER_PG_DATA_DIR`, then the `coder_pgdata` named volume. `CODER_DATA_DIR` deliberately does
@@ -736,6 +745,16 @@ in cron jobs or monitoring scripts. When calling from cron, use absolute paths:
 ```bash
 # Example crontab entry — daily backup at 02:00 UTC
 0 2 * * * /opt/coder/scripts/backup.sh >> /var/log/coder-backup.log 2>&1
+```
+
+The BBj jobs follow the same pattern (details under
+[BBj / BBjServices template](#bbj--bbjservices-template)):
+
+```bash
+# BBj builds index -> versions.json, hourly (downloads no jar)
+7 * * * * /opt/coder/scripts/bbj-versions.sh >> /var/log/coder-bbj-versions.log 2>&1
+# BBj download cache cleanup, weekly on Sunday at 03:30
+30 3 * * 0 /opt/coder/scripts/bbj-cache-cleanup.sh >> /var/log/coder-bbj-cache-cleanup.log 2>&1
 ```
 
 **Backup retention/pruning** of the local `./backups/` directory (or `$CODER_DATA_DIR/backups/` when set) is out of scope — operators
@@ -1315,30 +1334,73 @@ notes, and the **DEFERRED LIVE-VERIFICATION CHECKLIST** that must be run on a re
 
 ### BBj / BBjServices template
 
-The `templates/bbj-services/` template builds a BBjServices workspace image from
-operator-supplied BBj installer assets. The Docker build context is the asset folder, which is
-bind-mounted read-only into the `coder` service — the provisioner reads it at `coder templates
-push` time to build the workspace image.
+The `templates/bbj-services/` template builds a BBjServices workspace image. The user picks a BBj
+**version** (the nightly build or any cloud version, with the release candidate and the stable release
+marked) and a **variant** (BBj only, BBj + Barista + Demos, or BBj + Barista + Add-ons + Demos). Each
+workspace start resolves the newest build of that version, downloads the installer once into a shared
+host cache when it is not there yet, and rebuilds the image only when the resolved build changed.
 
 #### Where the files go
 
-Place the following files in the `bbj-assets/` directory under `$CODER_DATA_DIR` (`./bbj-assets/` at
-the repo root when `CODER_DATA_DIR` is unset). That folder is bind-mounted read-only at
-`/mnt/bbj-assets` inside the `coder` service
-(`${BBJ_ASSETS_PATH:-${CODER_DATA_DIR:-.}/bbj-assets}:/mnt/bbj-assets:ro` in `compose.yaml`).
-Operators may set `BBJ_ASSETS_PATH` in `.env` to point at a folder outside `CODER_DATA_DIR`; when
-set it wins. See [Partitioning a new host](#partitioning-a-new-host-separate-data-volume).
+Two host folders are bind-mounted into the `coder` service:
 
-Required contents of `bbj-assets/`:
+| Folder | Mount in the `coder` service | Contents |
+|--------|------------------------------|----------|
+| `bbj-assets/` (`BBJ_ASSETS_PATH`, else `$CODER_DATA_DIR/bbj-assets`) | `/mnt/bbj-assets`, read-only | operator-supplied license files (below) |
+| `bbj-cache/` (`BBJ_CACHE_PATH`, else `$CODER_DATA_DIR/bbj-cache`) | `/mnt/bbj-cache`, read-write | `versions.json`, cached installer jars (about 1.3-1.7 GB each), build contexts, per-workspace pins |
+
+Required contents of `bbj-assets/` (no jars, no Dockerfile):
 
 | File | Description |
 |------|-------------|
-| `BBj-25.12.jar`, `BBj-26.01.jar`, … | One or more BBj installer `*.jar` files. Each becomes a selectable option in the `bbj_installer` dropdown at workspace creation. |
 | `certificate.bls` | BBj license certificate. |
-| `playback.properties` | BBj playback properties file. |
+| `playback.properties` | BBj playback properties file (copy `templates/bbj-services/playback.properties` and adapt it). |
 
-The `Dockerfile` is staged into the asset folder automatically by the publish script (see
-below) — operators do **not** need to copy it manually.
+The `bbj-cache/` folder must be owned by uid 1000, the `coder` user inside the container (see
+[Point the scaffold at it](#4-point-the-scaffold-at-it)):
+
+```bash
+sudo install -d -o 1000 -g 1000 -m 755 /srv/coder/bbj-cache
+```
+
+Both folders are resolved like in `compose.yaml` (`BBJ_*_PATH`, then `CODER_DATA_DIR`, then the repo
+root). See [Partitioning a new host](#partitioning-a-new-host-separate-data-volume).
+
+#### Host jobs (cron)
+
+Two scripts keep the cache current. Run them as the cache owner (uid 1000, `ubuntu` on Ubuntu EC2 AMIs)
+or as root:
+
+```bash
+# Builds index -> versions.json, hourly. Downloads no jar.
+7 * * * * /opt/coder/scripts/bbj-versions.sh >> /var/log/coder-bbj-versions.log 2>&1
+# Evict unused jars and stale build contexts, weekly (Sunday 03:30).
+30 3 * * 0 /opt/coder/scripts/bbj-cache-cleanup.sh >> /var/log/coder-bbj-cache-cleanup.log 2>&1
+```
+
+`scripts/bbj-versions.sh [--cache-dir DIR] [--url URL]` reads the BBj builds index page and writes
+`<cache>/versions.json` atomically: every `cloudBBj<NNNN>` version plus the nightly `000`, each with the
+newest jar per variant and its build timestamp, and `rc` (the highest version) and `stable` (the second
+highest). The previous file is never overwritten with a bad result.
+
+| Exit code | Meaning |
+|-----------|---------|
+| 0 | `versions.json` written |
+| 1 | usage or config error (bad option, cache dir missing or not writable, `curl`/`awk` missing) |
+| 2 | scrape failure (download failed or truncated, unexpected page); the previous file is untouched |
+
+`scripts/bbj-cache-cleanup.sh [--cache-dir DIR] [--dry-run] [--keep-days N] [--keep-current-days N]`
+keeps a cached jar when it was used in the last 14 days (`--keep-days`), or when it is the newest build
+of a version listed in `versions.json` **and** was used in the last 90 days (`--keep-current-days`).
+It deletes the other jars, stale build contexts, abandoned temp files and locks, and the pins of deleted
+workspaces. `--dry-run` deletes nothing and prints what it would remove. The last output line is
+`BBJ_CACHE_CLEANUP removed_jars=... freed_bytes=... eviction_skipped=... dry_run=...`.
+
+| Exit code | Meaning |
+|-----------|---------|
+| 0 | cleanup done |
+| 1 | config error (cache dir missing, not writable, or unsafe such as an empty path or `/`) |
+| 2 | `versions.json` missing or unreadable: no jar was evicted, everything else was still cleaned |
 
 #### Publishing the template
 
@@ -1348,33 +1410,24 @@ Run the following from the repo root with the `coder` CLI logged in:
 ./scripts/push-templates.sh
 ```
 
-This script does two things that are specific to the BBj assets:
+For `bbj-services` the script first refreshes `versions.json` (it runs `scripts/bbj-versions.sh`; a
+failure only warns) and then copies it into the template directory as `bbj-versions.json`. That
+**push-time snapshot** feeds the version dropdown: Coder evaluates the Create Workspace form against the
+pushed template files only and cannot read the `/mnt/bbj-cache` mount. The script no longer stages the
+Dockerfile into `bbj-assets/`; the Dockerfile travels with the pushed template. `BBJ_MIN_VERSION` (`NN.NN`,
+default `24.00`) is passed as the template variable `bbj_min_version` and limits the oldest version in the
+dropdown. Every BBj step warns and continues, so a missing cache never blocks the push of other templates;
+without a snapshot the version field degrades to free text.
 
-1. **Stages `templates/bbj-services/Dockerfile`** into the `bbj-assets/` folder so the Docker
-   build context stays in lockstep with the committed Dockerfile. Without this, the image would
-   silently build from a stale staged copy if the repo Dockerfile was updated since the last
-   manual copy.
+#### Adding a new BBj version
 
-2. **Generates a `jars.json` snapshot** — a sorted JSON array of the `*.jar` basenames found in
-   `bbj-assets/` — into the `templates/bbj-services/` directory. Coder ≥ 2.25 evaluates
-   parameter HCL against the **pushed template files only** and cannot read the `/mnt/bbj-assets`
-   bind mount at form-evaluation time, so `fileset()` alone would degrade the `bbj_installer`
-   parameter to a free-text box. The `jars.json` snapshot is what populates the dropdown in the
-   Create Workspace form.
+A new build of an existing version (a new nightly, a new release-candidate build) needs no push: the
+next workspace start reads the live `versions.json`. A **newly branched version** (for example when the
+next release candidate appears) shows up in the dropdown, with its `release candidate` / `stable` label,
+after the next `./scripts/push-templates.sh` run.
 
-The script derives the asset folder exactly like `compose.yaml` (`BBJ_ASSETS_PATH`, then
-`$CODER_DATA_DIR/bbj-assets`, then `./bbj-assets`). If that folder does not exist, is not writable
-(the Dockerfile is then not staged), or contains no `*.jar` files, the script warns and skips the
-affected step without blocking pushes of the other templates — the dropdown falls back to
-free-text entry when there is no `jars.json`.
-
-#### Adding a new BBj installer JAR
-
-After copying a new `*.jar` into `bbj-assets/`, re-run `./scripts/push-templates.sh` to
-regenerate the `jars.json` snapshot. Until the script is re-run and the template is re-pushed,
-the new JAR is buildable via free-text or the API but does **not** appear in the dropdown.
-
-See `templates/bbj-services/main.tf` for the full parameter set (`git_repo`, `bbj_installer`,
+See `templates/bbj-services/README.md` for the version semantics, the cache layout and troubleshooting, and
+`templates/bbj-services/main.tf` for the full parameter set (`git_repo`, `bbj_version`, `bbj_variant`,
 `jdk`, and advanced BBjServices options).
 
 ### Docker Socket Permissions

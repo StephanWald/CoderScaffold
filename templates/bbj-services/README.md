@@ -5,9 +5,10 @@ A Coder workspace template that provisions a full development environment
 as a live server on port 8888, exposed via a Coder app.
 
 Forked from `templates/java-fullstack/`. BBjServices is baked into the
-workspace image at build time from an operator-supplied host folder
-(the BBj installer JAR, certificate, and this template's Dockerfile are
-never committed to git).
+workspace image at build time. The user chooses a BBj **version** and **variant**;
+the installer jar is downloaded once into a shared host cache and reused. The
+license files (`certificate.bls`, `playback.properties`) are operator-supplied
+and never committed to git.
 
 ---
 
@@ -18,61 +19,48 @@ Before pushing this template you need:
 1. **A running BLS license server** — a reachable host:port running the
    BASIS License Server (BLS). Note the host:port (e.g. `bls.example.com:27000`).
 
-2. **A BBj installer JAR** — downloaded from the BasisHub customer portal
-   (license-gated). The filename matches `BBj*.jar`.
-
-3. **A certificate file** — `certificate.bls` from BasisHub, associated with
+2. **A certificate file** — `certificate.bls` from BasisHub, associated with
    your BLS license server.
 
-4. **A running Coder server** — from this repo's `compose.yaml`:
+3. **A running Coder server** — from this repo's `compose.yaml`:
    ```
    docker compose up -d
    ```
+
+4. **Outbound HTTPS from the Docker host** to the BBj builds server
+   (`bbjserver.basis.cloud`) — the host job reads its builds index and the
+   provisioner downloads installer jars from it (signed CloudFront URLs).
+
+No BBj installer jar has to be staged by hand: the template fetches the one a
+workspace needs, once.
 
 ---
 
 ## Setup
 
-### Step 1: Prepare the host asset folder
+### Step 1: Prepare the host folders
 
-Create the host asset folder (default `./bbj-assets`, relative to this repo):
+Two host folders are bind-mounted into the `coder` service (see `compose.yaml`):
+
+| Host folder (default) | Mount | Contents |
+|-----------------------|-------|----------|
+| `./bbj-assets` (`BBJ_ASSETS_PATH`) | `/mnt/bbj-assets`, **read-only** | `certificate.bls` and `playback.properties` only |
+| `./bbj-cache` (`BBJ_CACHE_PATH`) | `/mnt/bbj-cache`, **read-write** | `versions.json`, cached installer jars, build contexts, pins |
 
 ```bash
 mkdir -p ./bbj-assets
-```
-
-**Stage any BBj installer jars** you want to offer into the asset folder. Every
-`*.jar` file placed here is automatically discovered and appears as a choosable
-`bbj_installer` option when a workspace is created — no manifest to update:
-
-```bash
-cp /path/to/BBj-25.12-installer.jar  ./bbj-assets/BBjBaristaDemos2601_06-30-2026_1027.jar
-cp /path/to/BBj-26.01-installer.jar  ./bbj-assets/BBjBaristaDemos000_07-13-2026_1256.jar
-cp /path/to/certificate.bls           ./bbj-assets/
-```
-
-Keep jars staged as long as any workspace references them — removing a jar orphans
-workspaces that selected it (their next rebuild fails "value must be one of options").
-
-**`scripts/push-templates.sh` automatically stages `templates/bbj-services/Dockerfile`
-into `${BBJ_ASSETS_PATH}/Dockerfile` on every push**, so you do not need to copy
-the Dockerfile manually. The template's `dockerfile_sha1` trigger picks up the
-refreshed staged copy and forces an image rebuild on the next workspace start.
-
-A manual copy is only needed if you are building the image outside the script (e.g.
-a manual host `docker build` to pre-warm the BuildKit cache):
-
-```bash
-cp templates/bbj-services/Dockerfile  ./bbj-assets/
-```
-
-**`playback.properties` and `certificate.bls` are operator-supplied prerequisites
-and are NOT staged by the script.** Copy them once (and re-copy whenever you update them):
-
-```bash
 cp templates/bbj-services/playback.properties  ./bbj-assets/
-# certificate.bls — obtained from BasisHub, placed directly in ./bbj-assets/
+cp /path/to/certificate.bls                    ./bbj-assets/    # from BasisHub
+
+# The cache is written by the coder container (uid 1000): create it owned by uid 1000.
+sudo install -d -o 1000 -g 1000 -m 755 ./bbj-cache
 ```
+
+On a host with a data volume use `$CODER_DATA_DIR/bbj-assets` and `$CODER_DATA_DIR/bbj-cache`
+(for example `/srv/coder/bbj-cache`).
+
+The Dockerfile is **not** staged into the asset folder any more: it travels with the
+pushed template, and the provisioner copies it into the per-jar build context.
 
 ### Step 2: Set environment variables
 
@@ -81,55 +69,54 @@ Copy `.env.example` to `.env` (gitignored) and fill in the BBjServices section:
 ```bash
 cp .env.example .env
 # Edit .env — set real values for:
-#   BBJ_ASSETS_PATH=./bbj-assets          (or an absolute path)
 #   BBJ_LICENSE_SERVER=bls.example.com:27000
+# Optional: BBJ_ASSETS_PATH, BBJ_CACHE_PATH (folders outside CODER_DATA_DIR),
+#           BBJ_MIN_VERSION=24.00 (oldest version offered in the dropdown)
 ```
 
 > Never commit real values to `.env.example` or any tracked file.
 
-### Step 3: Restart the Coder server
+### Step 3: Install the host jobs
 
-The `compose.yaml` bind-mounts `BBJ_ASSETS_PATH` read-only at `/mnt/bbj-assets`
-inside the coder service. Restart to pick up the new variables:
-
-```bash
-docker compose up -d
-```
-
-### Step 4: Push the template
+Two cron jobs keep the cache current. Run them as the cache owner (uid 1000, `ubuntu`
+on Ubuntu EC2 AMIs) or as root:
 
 ```bash
-coder templates push bbj-services --directory templates/bbj-services/
+# Builds index -> /mnt/bbj-cache/versions.json, hourly. Downloads no jar.
+7 * * * * /opt/coder/scripts/bbj-versions.sh >> /var/log/coder-bbj-versions.log 2>&1
+# Evict unused jars and stale build contexts, weekly.
+30 3 * * 0 /opt/coder/scripts/bbj-cache-cleanup.sh >> /var/log/coder-bbj-cache-cleanup.log 2>&1
 ```
 
-The Coder provisioner will build the image from the `/mnt/bbj-assets` context,
-injecting the `LICENSE_SERVER` build-arg. The BBj silent install runs inside
-the Docker build — this is the step that requires a reachable BLS server and
-a valid JAR + certificate.
+Run `./scripts/bbj-versions.sh` once by hand before the first push so `versions.json` exists.
+Exit codes: `bbj-versions.sh` 0 ok / 1 config / 2 scrape failure (previous file kept);
+`bbj-cache-cleanup.sh` 0 ok / 1 config / 2 no `versions.json` (no jar evicted).
 
-### Step 5: Create a workspace
+### Step 4: Restart the Coder server
+
+The `compose.yaml` bind-mounts the asset folder read-only and the cache folder read-write.
+Recreate the service to pick up the mounts and variables:
+
+```bash
+docker compose up -d coder
+```
+
+### Step 5: Push the template
+
+```bash
+./scripts/push-templates.sh
+```
+
+The script refreshes `versions.json`, snapshots it into `templates/bbj-services/bbj-versions.json`
+(feeds the version dropdown, see below), and passes `bbj_license_server` and `bbj_min_version`
+to the push. The image is built on first use of a workspace, not at push time.
+
+### Step 6: Create a workspace
 
 In the Coder dashboard, create a new workspace from the `bbj-services` template.
-Choose a **BBj installer JAR** from the dropdown — this lists every `*.jar` captured
-in the `jars.json` snapshot that `scripts/push-templates.sh` wrote into the template
-at push time. Choose an **Adoptium JDK** (21 LTS or 25 LTS). The image is built
-ad hoc using the selected jar and JDK; no pre-curated manifest is needed.
-
-> **Staging a new JAR requires a re-push.** The dropdown is populated from the
-> `jars.json` snapshot generated by `scripts/push-templates.sh`; it does not
-> auto-discover new files in the asset folder. After copying a new `*.jar` into
-> `BBJ_ASSETS_PATH`, re-run `scripts/push-templates.sh` (or
-> `coder templates push bbj-services`) to refresh the dropdown. The JAR is
-> immediately buildable via free-text entry or the API in the meantime.
->
-> **Why `jars.json`?** Coder >=2.25 renders the workspace-create form with the
-> dynamic-parameters preview engine, which evaluates parameter HCL against the
-> **pushed template files only**. It cannot read the provisioner's
-> `/mnt/bbj-assets` bind mount, so `fileset(var.bbj_context_path, "*.jar")`
-> returns empty in the form and the `bbj_installer` parameter degrades to a
-> free-text box. Snapshotting the jar list into `jars.json` (generated by
-> `push-templates.sh`) restores the dropdown. `fileset()` is kept as the
-> provisioner-side fallback when `jars.json` is absent.
+Choose a **BBj version** (for example `26.03 (stable)`), a **BBj variant** and an
+**Adoptium JDK** (21 LTS or 25 LTS). The first start downloads the installer
+(1.3-1.7 GB) into the cache and builds the image; later starts reuse both.
 
 Once the workspace starts, the agent `startup_script` launches BBjServices in
 the background. After a brief startup delay, reach the HTTP interface on 8888
@@ -140,6 +127,81 @@ is the recommended route; see FLAG-01 for its two modes.
 
 A direct host-port publish (`http://localhost:<port>`) is available but **off by
 default** — see FLAG-01.
+
+---
+
+## BBj versions and variants
+
+**Version (`bbj_version`, mutable).** The dropdown lists every cloud version from the BBj builds
+index, newest first, labelled by version (`26.10 (release candidate)`, `26.03 (stable)`, `26.02`, ...),
+followed by `Nightly trunk build (000)` (the obfuscated trunk build). The release candidate is the
+highest version, the stable release the second highest; both are computed from the list, so the labels
+move when a new version is branched. The template variable `bbj_min_version` (default `24.00`, pushed from
+`BBJ_MIN_VERSION`) hides older versions. The default is the stable version.
+
+**Variant (`bbj_variant`, mutable).** `BBj` (BBj only), `BBjBaristaDemos` (BBj + Barista + Demos, the
+default) or `BBjBaristaAddonDemos` (BBj + Barista + Add-ons + Demos).
+
+Both parameters are mutable: change them in the workspace settings and the new choice takes effect on
+the **next start**.
+
+**The jar is the newest build of that version.** A version that is still moving (the release candidate,
+the nightly build) gets new builds over time. On every start the template looks up the newest build of
+the chosen version and variant:
+
+- Already in the cache (`/mnt/bbj-cache/jars/`): used right away. No download, no network access,
+  and the image is **not** rebuilt, because the resolved jar name did not change.
+- Not in the cache: downloaded **once** (a lock makes concurrent starts share one download; the file is
+  verified by size and moved into place atomically), then the image is rebuilt, because the resolved jar
+  name is the rebuild trigger.
+- A finished version (for example the stable release) never changes: always a cache hit, no rebuild.
+- A second workspace on the same version finds the jar in the cache.
+
+**A stop never rebuilds.** After each successful build the template records the jar of that image in
+`/mnt/bbj-cache/pins/<workspace-id>`. Stop and delete builds reuse that pin, so a new nightly build does
+not trigger a download during an autostop.
+
+**Per-jar build context.** The image is built from
+`/mnt/bbj-cache/ctx/<jar-stem>-<dockerfile-sha12>/`, a directory with exactly four files:
+`Dockerfile` (from the pushed template), `playback.properties` and `certificate.bls` (from
+`/mnt/bbj-assets`) and the installer jar (a hard link to the cached copy, so no extra disk space). The
+whole asset folder is no longer sent to Docker.
+
+**Dropdown snapshot versus live resolution (trade-off).** The Create Workspace form is rendered by
+Coder's dynamic-parameters preview engine, which evaluates the template against the **pushed template
+files only**; it cannot read `/mnt/bbj-cache`. So the list of versions in the dropdown is a snapshot taken
+by `scripts/push-templates.sh` (`bbj-versions.json`). The jar resolution at build time reads the **live**
+`/mnt/bbj-cache/versions.json` instead. Consequences:
+
+- New builds of an existing version are picked up live, with no push.
+- A newly branched version (a new release candidate) appears in the dropdown, and the `release candidate` /
+  `stable` labels move, only after the next `./scripts/push-templates.sh` run.
+- Resolution order on a start: the live `versions.json`; then the workspace's pin when it belongs to the
+  same version and variant; then the push-time snapshot. If none yields a jar, the fetch step fails loudly
+  at apply time with a message naming the version and variant and what to do (run `bbj-versions.sh`, check
+  that the version offers that variant, re-push the template). A template push itself never fails because
+  the cache is empty.
+
+**Where to see the build.** The workspace page lists the resolved BBj version, variant, build (jar name),
+build date and where the jar was resolved from (live, pin or snapshot) as resource metadata.
+
+### Troubleshooting
+
+- **"no BBj jar resolved for version ..."** — `versions.json` is missing or does not list that version and
+  variant. Run `./scripts/bbj-versions.sh` on the host, check that the version offers the variant, and
+  re-push the template.
+- **"is not writable by uid 1000" / "cannot create the cache directories"** — the cache folder must be
+  owned by uid 1000: `sudo install -d -o 1000 -g 1000 -m 755 /srv/coder/bbj-cache` (or `chown -R 1000:1000`),
+  and `docker compose up -d coder` must have recreated the container with the `/mnt/bbj-cache` mount.
+- **A stop fails after the cache was wiped** — the stop build had a missing pin and the version moved, so
+  its build context was gone. Start the workspace again; the start re-resolves and downloads.
+- **The old image stays after the first rebuild following a template update** — the image resource now sets
+  `keep_locally = false`, but the first replacement is planned from the previous state, which still keeps
+  the old image once. Remove it with `docker image rm` if you need the space; later replacements clean up
+  by themselves.
+- **Disk usage** — each cached jar is 1.3-1.7 GB. The weekly `scripts/bbj-cache-cleanup.sh` keeps jars used in
+  the last 14 days, plus the newest build of each listed version when used in the last 90 days. Preview with
+  `./scripts/bbj-cache-cleanup.sh --dry-run`.
 
 ---
 
@@ -184,18 +246,18 @@ automatic guard against choosing a JDK version that a given BBj release does not
 support — the BBj Dockerfiles hard-fail the image build if the installer rejects
 the JDK, surfacing an error during workspace creation.
 
-**Operator responsibility:** Only offer BBj installer jars in the asset folder whose
-BBj version you have confirmed is compatible with both Adoptium 21 and 25. If a
-particular jar only works with JDK 21, document that constraint for users and consider
-leaving only JDK-compatible jars staged. A mismatch causes the image build to fail
-during `coder templates push` or workspace creation.
+**Operator responsibility:** Older BBj versions may not support both Adoptium 21 and 25. Use
+`bbj_min_version` (`BBJ_MIN_VERSION` in `.env`) to hide versions you have not verified, and tell users
+which JDK a given version needs. A mismatch causes the image build to fail during workspace creation
+or start.
 
 ### FLAG-03: /opt/bbx is baked into the image, not persisted
 
 The BBj installation lives at `/opt/bbx` inside the workspace image. This
 directory is **baked at image build time** and is **not persisted** across
-image rebuilds. If you change `BBJ_LICENSE_SERVER`, swap the JAR, or select a
-different installer or JDK, Terraform rebuilds the image and the BBj install runs again.
+image rebuilds. If you change `BBJ_LICENSE_SERVER`, or a new build of the chosen version
+appears, or you select a different version, variant or JDK, Terraform rebuilds the image and the BBj
+install runs again.
 
 Configuration changes made inside `/opt/bbx` at runtime (e.g. via the
 Enterprise Manager) will be **lost on the next image rebuild**.
@@ -322,14 +384,14 @@ enabled. No hand-editing of `main.tf` required. It defaults to `false` so SYS_AD
 
 ## Ad-hoc image builds
 
-Images are built **on demand** the first time a workspace selects a given jar/JDK pairing.
-The first user of an un-cached pairing waits for the full image build (dominated by the BBj
-silent install, which can take several minutes); subsequent users of the same pairing hit the
-BuildKit layer cache and start quickly.
+Images are built **on demand** the first time a workspace starts with a given resolved jar and JDK.
+The first user of an un-cached jar waits for the download (1.3-1.7 GB, once) and for the full image
+build (dominated by the BBj silent install, which can take several minutes); later starts with the same
+resolved jar do neither. The image name carries the jar and JDK, and the Terraform triggers rebuild it
+when the jar, the Dockerfile, the JDK, Maven, the license server or the platform change.
 
-There is no pre-warm script. If you want to warm the cache before users create workspaces,
-run a manual `docker build` on the host using the same context and build args as the template —
-this seeds the BuildKit cache so the first workspace creation is fast.
+There is no pre-warm script. To warm the cache before users create workspaces, start a workspace on
+the version and variant you expect to be popular.
 
 ---
 
@@ -342,40 +404,45 @@ cd templates/bbj-services
 terraform init -backend=false
 terraform validate
 terraform fmt -check
+sh -n bbj-fetch.sh
 ```
 
-This validates the Terraform syntax and provider schema. It does **not**
-require the real BBj JAR, certificate, or a reachable BLS server — the
-`try()` guards in `triggers` make validation succeed without them.
+This validates the Terraform syntax and provider schema and the fetch script's syntax. It does **not**
+require a populated cache, the real BBj jars, the certificate, or a reachable BLS server — every file read
+in `main.tf` is wrapped in `try()`.
 
 ### Live verification (operator step — requires real assets)
 
-Static validation is NOT sufficient to declare this template working. The
-following steps require the real BBj jars, `certificate.bls`, and a reachable
-BLS server — assets this repository does NOT contain. **Full end-to-end
-verification CANNOT be done in this repo** and is the operator's responsibility:
+Static validation is NOT sufficient to declare this template working. The following steps need the
+real license files, the cache folder, internet access to the BBj builds server and a reachable BLS
+server. **Full end-to-end verification CANNOT be done in this repo** and is the operator's responsibility:
 
-1. **Per-jar/JDK image build** — after `coder templates push`, create a workspace
-   for each jar/JDK pairing you intend to offer and confirm the image builds
-   successfully. The critical step is the BBj silent install
-   (`java -jar BBj.jar -p playback.properties`) — it must complete without error.
-   A failure here means the jar is missing, the certificate is wrong, or the
-   BLS server is unreachable.
+1. **Cache and jobs** — create the cache folder owned by uid 1000, install both cron lines, run
+   `./scripts/bbj-versions.sh` once, recreate the `coder` container (`docker compose up -d coder`) and run
+   `./scripts/push-templates.sh`.
 
-2. **BBjServices starts** — inspect the workspace's startup log and confirm
-   BBjServices launched. You can also check the in-workspace log:
+2. **First start downloads once** — create a workspace on `26.03 (stable)` + `BBj + Barista + Demos`. The
+   build log shows `BBJ_FETCH ... cache=downloaded` and the BBj silent install
+   (`java -jar BBj.jar -p playback.properties`) must complete without error. A failure here means a
+   wrong certificate or an unreachable BLS server. The workspace page shows the BBj build metadata.
+
+3. **Restart reuses** — restart the workspace: the log shows `cache=hit` and the image is not rebuilt.
+
+4. **Switching version** — change the version to `Nightly trunk build (000)` and restart: one download,
+   then a rebuild. A second workspace on the same version shows `cache=hit`.
+
+5. **Stop** — stopping a workspace does not rebuild the image.
+
+6. **BBjServices starts** — inspect the workspace's startup log and confirm BBjServices launched:
    ```bash
-   cat /tmp/bbjservices.log
+   cat /tmp/bbjservices-launch.log
    ```
 
-3. **Port 8888 is reachable** — in the Coder dashboard, click the
-   **BBjServices** app button. Confirm the BBjServices HTTP interface loads.
-   If it does not load, check the healthcheck status in the Coder dashboard
-   and the log at `/tmp/bbjservices.log` inside the workspace.
+7. **Port 8888 is reachable** — in the Coder dashboard, click the **BBjServices** app button and confirm
+   the BBjServices HTTP interface loads. If it does not, check the healthcheck status in the dashboard.
 
-4. **BLS server connectivity** — if BBjServices starts but rejects connections
-   with a license error, confirm the BLS server is reachable from inside the
-   workspace container:
+8. **BLS server connectivity** — if BBjServices starts but rejects connections with a license error,
+   confirm the BLS server is reachable from inside the workspace container:
    ```bash
    nc -zv <BBJ_LICENSE_SERVER_HOST> <BBJ_LICENSE_SERVER_PORT>
    ```
@@ -387,18 +454,28 @@ verification CANNOT be done in this repo** and is the operator's responsibility:
 ```
 compose.yaml
   coder service
-    /mnt/bbj-assets (read-only bind mount of BBJ_ASSETS_PATH) — the Docker build context
-      BBj-*.jar             ← operator-supplied, license-gated (ALL staged jars appear as options)
+    /mnt/bbj-assets (read-only bind mount of BBJ_ASSETS_PATH)
       certificate.bls       ← operator-supplied
-      Dockerfile            ← staged from templates/bbj-services/ by push-templates.sh (automatic)
-      playback.properties   ← operator-supplied (copy manually; not staged by the script)
+      playback.properties   ← operator-supplied (copy from templates/bbj-services/)
+    /mnt/bbj-cache (read-write bind mount of BBJ_CACHE_PATH, owned by uid 1000)
+      versions.json         ← written hourly by scripts/bbj-versions.sh (builds index scrape)
+      jars/<jar>, <jar>.ok  ← cached installers (downloaded once); .ok = verified size, mtime = last use
+      jars/<jar>.lock/      ← download lock (mkdir lock)
+      tmp/                  ← partial downloads, atomic-write staging
+      ctx/<stem>-<sha12>/   ← per-jar build context: Dockerfile, playback.properties, certificate.bls, jar
+      pins/<workspace-id>   ← jar of the image last built for that workspace (stop reuses it)
 
 templates/bbj-services/
-  Dockerfile                ← version-controlled; staged into BBJ_ASSETS_PATH by push-templates.sh
-  main.tf                   ← Coder template; reads jars.json snapshot (primary) or fileset() (fallback)
-  jars.json                 ← push-time snapshot of *.jar basenames (gitignored; generated by push-templates.sh)
+  Dockerfile                ← version-controlled; copied into each per-jar build context
+  main.tf                   ← Coder template: bbj_version/bbj_variant parameters, start/stop jar resolution
+  bbj-fetch.sh              ← provisioner-side probe/fetch/pin (POSIX sh)
+  bbj-versions.json         ← push-time snapshot of versions.json (gitignored; written by push-templates.sh)
   playback.properties       ← BBj silent-install answer file; version-controlled
   README.md                 ← this file
+
+scripts/
+  bbj-versions.sh           ← host cron: builds index -> versions.json
+  bbj-cache-cleanup.sh      ← host cron: weekly cache cleanup
 
 Workspace container
   /opt/java/default   ← Adoptium JDK (baked at build, not persisted)
@@ -409,11 +486,16 @@ Workspace container
 
 ## Security notes
 
-- `BBj*.jar` and `certificate.bls` are license-gated assets. They live only
-  in the gitignored host folder and the workspace image — never in git.
+- `certificate.bls` and the BBj installer jars are license-gated assets. They live only in the
+  gitignored host folders and the workspace image — never in git.
 - `BBJ_LICENSE_SERVER` is set in the gitignored `.env` file. Only the
   placeholder appears in `.env.example`.
 - The `coder_app "bbjservices"` uses `share = "owner"` — access to port 8888
   is restricted to the workspace owner only.
-- The host bind mount is `:ro` (read-only) — the coder provisioner cannot
-  write back into the operator's asset folder.
+- The asset folder is mounted `:ro` — the coder provisioner cannot write back into it. The cache folder is
+  the only read-write mount; the `coder` container already holds the host Docker socket, so this adds no
+  privilege.
+- Jar names reach file paths and the download request only after validation (letters, digits, dot,
+  underscore, dash, `.jar` suffix), and only through environment variables. The signed download URL is
+  never printed; there is no vendor checksum, so integrity is TLS plus a byte-count check against the
+  server's content-length.
