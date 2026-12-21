@@ -155,6 +155,23 @@ RUN apt-get update \
  && apt-get clean \
  && rm -rf /var/lib/apt/lists/*
 
+# ── Fonts for headless Java (AWT/Java2D, PDF export) ─────────────────────────
+# The JDK ships its own FreeType but needs the system's fontconfig library
+# (libfontconfig.so.1 + /etc/fonts) and at least one installed font. Without
+# them any font/PDF code fails with "Fontconfig head is null" and the
+# PDF-writing tests are skipped.
+#   fontconfig        — libfontconfig1 + default /etc/fonts configuration
+#   fonts-dejavu-core — physical font for the JVM's logical fonts (Dialog,
+#                       SansSerif, Serif, Monospaced); the PDF export templates
+#                       name DejaVu
+#   fonts-liberation  — metric-compatible substitutes for Arial/Times/Courier
+# Check after rebuild: `fc-list | head` lists DejaVu.
+RUN apt-get update \
+ && apt-get install -y --no-install-recommends fontconfig fonts-dejavu-core fonts-liberation \
+ && fc-cache -f \
+ && apt-get clean \
+ && rm -rf /var/lib/apt/lists/*
+
 # ── tmux auto-attach (durable interactive sessions) ──────────────────────────
 # tmux was installed above (folded into the casefold tooling apt layer). Drop a
 # guarded auto-attach snippet into /etc/profile.d/ (image layer, not home — /home/coder
