@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
-# scripts/bbj-cache-cleanup.sh — Weekly cleanup of the BBj download cache
+# scripts/bbj-cache-cleanup.sh — Daily auto-purge of the BBj download cache and Docker build leftovers
 #
-# Usage: ./scripts/bbj-cache-cleanup.sh [--cache-dir DIR] [--dry-run]
+# Usage: ./scripts/bbj-cache-cleanup.sh [--cache-dir DIR] [--dry-run] [--no-docker]
 #                                       [--keep-days N] [--keep-current-days N] [-h|--help]
 #
 # Frees disk space in the cache that templates/bbj-services/bbj-fetch.sh fills (layout:
@@ -9,22 +9,31 @@
 #
 # Retention (a jar's "last use" is the mtime of its jars/<jar>.ok marker, which every
 # workspace start refreshes):
-#   - a cached jar is KEPT when it was used in the last --keep-days days (default 14), OR
-#     when it is the newest build of a version listed in versions.json AND was used in the
-#     last --keep-current-days days (default 90), OR when a download lock exists for it;
+#   - a jar pinned by a workspace whose container is RUNNING is always kept, and its marker
+#     (and build context) is touched, so a workspace that runs for weeks without a restart
+#     does not lose its jar;
+#   - otherwise a cached jar is KEPT when it was used in the last --keep-days days
+#     (default 10), OR when it is the newest build of a version listed in versions.json AND
+#     was used in the last --keep-current-days days (default: same as --keep-days, i.e. no
+#     extra grace), OR when a download lock exists for it;
 #   - every other jar is deleted together with its marker.
 # Also removed: tmp/ entries and jar locks older than 24 h (abandoned downloads), orphan
 # markers, build contexts (ctx/*) unused for --keep-days days or whose jar is gone (a context
 # is recreated on demand; removing it frees the hard-linked space), and pins of deleted
 # workspaces (pins/<id> without a Docker volume coder-<id>-home; skipped, with a warning,
 # when `docker volume ls` does not work for this user).
+# Docker (skip with --no-docker): build cache not used for --keep-days days
+# (`docker builder prune --filter until=`) and dangling images (`docker image prune`). Every
+# image build copies the 1.4 GB installer jar into a layer, so this is where most of the
+# space goes. Tagged images of stopped workspaces are left alone (no surprise rebuilds).
 #
 # Options:
 #   --cache-dir DIR        cache root (default: BBJ_CACHE_PATH, else ${CODER_DATA_DIR:-.}/bbj-cache;
 #                          relative paths resolve against the repo root)
 #   --dry-run              print every "would remove" and delete nothing
-#   --keep-days N          default 14 (env BBJ_CACHE_KEEP_DAYS)
-#   --keep-current-days N  default 90 (env BBJ_CACHE_KEEP_CURRENT_DAYS)
+#   --no-docker            do not prune Docker build cache / dangling images
+#   --keep-days N          default 10 (env BBJ_CACHE_KEEP_DAYS)
+#   --keep-current-days N  default = keep-days (env BBJ_CACHE_KEEP_CURRENT_DAYS)
 #   -h, --help             show this help
 #
 # Safety: the directory must exist, be writable and must not be empty or "/". Only the jars,
@@ -38,7 +47,7 @@
 #        was still cleaned)
 #
 # The final stdout line is parseable:
-#   BBJ_CACHE_CLEANUP removed_jars=<n> freed_bytes=<n> removed_ctx=<n> removed_pins=<n> removed_tmp=<n> eviction_skipped=<0|1> dry_run=<0|1>
+#   BBJ_CACHE_CLEANUP removed_jars=<n> freed_bytes=<n> removed_ctx=<n> removed_pins=<n> removed_tmp=<n> kept_running=<n> docker_build_cache=<reclaimed|skipped> docker_dangling_images=<reclaimed|skipped> eviction_skipped=<0|1> dry_run=<0|1>
 # Runs on macOS bash 3.2 (BSD tools) and Ubuntu bash 5.
 set -euo pipefail
 
@@ -61,8 +70,9 @@ usage() {
 
 CACHE_DIR_OPT=""
 DRY_RUN=0
-KEEP_DAYS="${BBJ_CACHE_KEEP_DAYS:-14}"
-KEEP_CURRENT_DAYS="${BBJ_CACHE_KEEP_CURRENT_DAYS:-90}"
+DOCKER_PRUNE=1
+KEEP_DAYS="${BBJ_CACHE_KEEP_DAYS:-10}"
+KEEP_CURRENT_DAYS="${BBJ_CACHE_KEEP_CURRENT_DAYS:-}"
 
 while [[ $# -gt 0 ]]; do
   case "$1" in
@@ -71,6 +81,8 @@ while [[ $# -gt 0 ]]; do
       CACHE_DIR_OPT="$2"; shift 2 ;;
     --dry-run)
       DRY_RUN=1; shift ;;
+    --no-docker)
+      DOCKER_PRUNE=0; shift ;;
     --keep-days)
       [[ $# -ge 2 ]] || { echo "ERROR: --keep-days needs a value" >&2; exit 1; }
       KEEP_DAYS="$2"; shift 2 ;;
@@ -84,6 +96,7 @@ while [[ $# -gt 0 ]]; do
   esac
 done
 
+[[ -n "${KEEP_CURRENT_DAYS}" ]] || KEEP_CURRENT_DAYS="${KEEP_DAYS}"
 case "${KEEP_DAYS}" in ""|*[!0-9]*) echo "ERROR: --keep-days must be a non-negative integer" >&2; exit 1 ;; esac
 case "${KEEP_CURRENT_DAYS}" in ""|*[!0-9]*) echo "ERROR: --keep-current-days must be a non-negative integer" >&2; exit 1 ;; esac
 
@@ -135,6 +148,8 @@ trap cleanup_work EXIT
 EVICTED="${WORK}/evicted.txt"
 LOCKS_GONE="${WORK}/locks-gone.txt"
 CURRENT="${WORK}/current.txt"
+IN_USE="${WORK}/in-use.txt"
+: > "${IN_USE}"
 : > "${EVICTED}"
 : > "${LOCKS_GONE}"
 : > "${CURRENT}"
@@ -144,6 +159,9 @@ freed_bytes=0
 removed_ctx=0
 removed_pins=0
 removed_tmp=0
+kept_running=0
+docker_build_cache=skipped
+docker_dangling_images=skipped
 eviction_skipped=0
 EXIT_CODE=0
 
@@ -177,6 +195,32 @@ if [[ ! -s "${CURRENT}" ]]; then
   echo "WARN: ${VERSIONS_JSON} is missing, unreadable or lists no jars: skipping jar eviction (run scripts/bbj-versions.sh)" >&2
   eviction_skipped=1
   EXIT_CODE=2
+fi
+
+# ---------------------------------------------------------------------------
+# (0) jars of RUNNING workspaces: always kept, and their last use refreshed
+#     (Coder labels every workspace container with coder.workspace_id; pins/<id> holds the
+#     jar of the image last built for that workspace)
+# ---------------------------------------------------------------------------
+if [[ -d "${PINS}" ]] && command -v docker >/dev/null 2>&1 \
+   && docker ps --filter label=coder.workspace_id --format '{{.Label "coder.workspace_id"}}' > "${WORK}/running.txt" 2>/dev/null; then
+  while IFS= read -r _id; do
+    case "${_id}" in ""|*[!A-Za-z0-9-]*) continue ;; esac
+    [[ -f "${PINS}/${_id}" && ! -L "${PINS}/${_id}" ]] || continue
+    _pj="$(tr -d '[:space:]' < "${PINS}/${_id}")"
+    case "${_pj}" in ""|*/*|.*) continue ;; esac
+    [[ -f "${JARS}/${_pj}" ]] || continue
+    grep -Fxq -- "${_pj}" "${IN_USE}" && continue
+    printf '%s\n' "${_pj}" >> "${IN_USE}"
+    kept_running=$((kept_running + 1))
+    if [[ "${DRY_RUN}" -eq 0 ]]; then
+      [[ -f "${JARS}/${_pj}.ok" ]] && touch "${JARS}/${_pj}.ok"
+      for _c in "${CTXD}/${_pj%.jar}"-*; do
+        [[ -d "${_c}" && ! -L "${_c}" ]] && touch "${_c}"
+      done
+    fi
+    echo "in use by a running workspace: ${_pj}"
+  done < "${WORK}/running.txt"
 fi
 
 # ---------------------------------------------------------------------------
@@ -215,6 +259,11 @@ if [[ -d "${JARS}" && "${eviction_skipped}" -eq 0 ]]; then
     # a download lock means a fetch is in progress (or recent): never touch the jar
     # (a stale lock removed in step 2 no longer counts; LOCKS_GONE keeps --dry-run faithful)
     if [[ -d "${JARS}/${_name}.lock" ]] && ! grep -Fxq -- "${_name}" "${LOCKS_GONE}"; then
+      continue
+    fi
+
+    # pinned by a running workspace (step 0)
+    if grep -Fxq -- "${_name}" "${IN_USE}"; then
       continue
     fi
 
@@ -275,7 +324,14 @@ if [[ -d "${CTXD}" ]]; then
       if jar_gone "${_j##*/}"; then _rm=1; fi
     done
     if [[ "${_found}" -eq 0 ]]; then _rm=1; fi
-    if [[ "${_rm}" -eq 0 ]] && older_than "${_c}" "${KEEP_MIN}"; then _rm=1; fi
+    if [[ "${_rm}" -eq 0 ]] && older_than "${_c}" "${KEEP_MIN}"; then
+      # a running workspace's context stays (relevant for --dry-run, where step 0 did not touch it)
+      _inuse=0
+      for _j in "${_c}"/*.jar; do
+        [[ -e "${_j}" ]] && grep -Fxq -- "${_j##*/}" "${IN_USE}" && _inuse=1
+      done
+      [[ "${_inuse}" -eq 0 ]] && _rm=1
+    fi
     if [[ "${_rm}" -eq 1 ]]; then
       remove_path "${_c}"
       removed_ctx=$((removed_ctx + 1))
@@ -301,7 +357,32 @@ if [[ -d "${PINS}" ]]; then
   fi
 fi
 
+# ---------------------------------------------------------------------------
+# (7) Docker: build cache unused for keep-days, dangling images
+# ---------------------------------------------------------------------------
+# reclaimed <docker prune output> -> "1.2GB" (or "0B")
+reclaimed() { sed -n 's/^Total reclaimed space: *//p' | tail -1 | tr -d '[:space:]'; }
+if [[ "${DOCKER_PRUNE}" -eq 1 ]]; then
+  if command -v docker >/dev/null 2>&1 && docker info >/dev/null 2>&1; then
+    _until="$((KEEP_DAYS * 24))h"
+    if [[ "${DRY_RUN}" -eq 1 ]]; then
+      echo "would run: docker builder prune -f --filter until=${_until}"
+      echo "would run: docker image prune -f"
+      docker system df 2>/dev/null || true
+    else
+      docker_build_cache="$(docker builder prune -f --filter "until=${_until}" 2>&1 | reclaimed)"
+      docker_dangling_images="$(docker image prune -f 2>&1 | reclaimed)"
+      echo "docker build cache (unused > ${_until}) reclaimed: ${docker_build_cache:-0B}"
+      echo "docker dangling images reclaimed: ${docker_dangling_images:-0B}"
+      docker_build_cache="${docker_build_cache:-0B}"
+      docker_dangling_images="${docker_dangling_images:-0B}"
+    fi
+  else
+    echo "WARN: docker is not available to this user: skipping the Docker prune" >&2
+  fi
+fi
+
 DRY_FLAG=0
 [[ "${DRY_RUN}" -eq 1 ]] && DRY_FLAG=1
-echo "BBJ_CACHE_CLEANUP removed_jars=${removed_jars} freed_bytes=${freed_bytes} removed_ctx=${removed_ctx} removed_pins=${removed_pins} removed_tmp=${removed_tmp} eviction_skipped=${eviction_skipped} dry_run=${DRY_FLAG}"
+echo "BBJ_CACHE_CLEANUP removed_jars=${removed_jars} freed_bytes=${freed_bytes} removed_ctx=${removed_ctx} removed_pins=${removed_pins} removed_tmp=${removed_tmp} kept_running=${kept_running} docker_build_cache=${docker_build_cache} docker_dangling_images=${docker_dangling_images} eviction_skipped=${eviction_skipped} dry_run=${DRY_FLAG}"
 exit "${EXIT_CODE}"

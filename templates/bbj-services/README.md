@@ -84,8 +84,8 @@ on Ubuntu EC2 AMIs) or as root:
 ```bash
 # Builds index -> /mnt/bbj-cache/versions.json, hourly. Downloads no jar.
 7 * * * * /opt/coder/scripts/bbj-versions.sh >> /var/log/coder-bbj-versions.log 2>&1
-# Evict unused jars and stale build contexts, weekly.
-30 3 * * 0 /opt/coder/scripts/bbj-cache-cleanup.sh >> /var/log/coder-bbj-cache-cleanup.log 2>&1
+# Auto-purge unused jars, stale build contexts and Docker build cache, daily.
+30 3 * * * /opt/coder/scripts/bbj-cache-cleanup.sh >> /var/log/coder-bbj-cache-cleanup.log 2>&1
 ```
 
 Run `./scripts/bbj-versions.sh` once by hand before the first push so `versions.json` exists.
@@ -199,9 +199,10 @@ build date and where the jar was resolved from (live, pin or snapshot) as resour
   `keep_locally = false`, but the first replacement is planned from the previous state, which still keeps
   the old image once. Remove it with `docker image rm` if you need the space; later replacements clean up
   by themselves.
-- **Disk usage** — each cached jar is 1.3-1.7 GB. The weekly `scripts/bbj-cache-cleanup.sh` keeps jars used in
-  the last 14 days, plus the newest build of each listed version when used in the last 90 days. Preview with
-  `./scripts/bbj-cache-cleanup.sh --dry-run`.
+- **Disk usage** — each cached jar is 1.3-1.7 GB, and every image build copies it into a Docker layer. The
+  daily `scripts/bbj-cache-cleanup.sh` deletes jars not used for 10 days (each start touches its jar; jars of
+  running workspaces are always kept) and prunes Docker build cache unused for 10 days plus dangling images.
+  Preview with `./scripts/bbj-cache-cleanup.sh --dry-run`.
 
 ---
 
@@ -475,7 +476,7 @@ templates/bbj-services/
 
 scripts/
   bbj-versions.sh           ← host cron: builds index -> versions.json
-  bbj-cache-cleanup.sh      ← host cron: weekly cache cleanup
+  bbj-cache-cleanup.sh      ← host cron: daily cache + Docker build cache purge
 
 Workspace container
   /opt/java/default   ← Adoptium JDK (baked at build, not persisted)

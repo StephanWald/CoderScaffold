@@ -753,8 +753,8 @@ The BBj jobs follow the same pattern (details under
 ```bash
 # BBj builds index -> versions.json, hourly (downloads no jar)
 7 * * * * /opt/coder/scripts/bbj-versions.sh >> /var/log/coder-bbj-versions.log 2>&1
-# BBj download cache cleanup, weekly on Sunday at 03:30
-30 3 * * 0 /opt/coder/scripts/bbj-cache-cleanup.sh >> /var/log/coder-bbj-cache-cleanup.log 2>&1
+# BBj download cache + Docker build cache auto-purge, daily at 03:30
+30 3 * * * /opt/coder/scripts/bbj-cache-cleanup.sh >> /var/log/coder-bbj-cache-cleanup.log 2>&1
 ```
 
 **Backup retention/pruning** of the local `./backups/` directory (or `$CODER_DATA_DIR/backups/` when set) is out of scope — operators
@@ -1374,8 +1374,8 @@ or as root:
 ```bash
 # Builds index -> versions.json, hourly. Downloads no jar.
 7 * * * * /opt/coder/scripts/bbj-versions.sh >> /var/log/coder-bbj-versions.log 2>&1
-# Evict unused jars and stale build contexts, weekly (Sunday 03:30).
-30 3 * * 0 /opt/coder/scripts/bbj-cache-cleanup.sh >> /var/log/coder-bbj-cache-cleanup.log 2>&1
+# Auto-purge unused jars, stale build contexts and Docker build cache, daily (03:30).
+30 3 * * * /opt/coder/scripts/bbj-cache-cleanup.sh >> /var/log/coder-bbj-cache-cleanup.log 2>&1
 ```
 
 `scripts/bbj-versions.sh [--cache-dir DIR] [--url URL]` reads the BBj builds index page and writes
@@ -1389,12 +1389,16 @@ highest). The previous file is never overwritten with a bad result.
 | 1 | usage or config error (bad option, cache dir missing or not writable, `curl`/`awk` missing) |
 | 2 | scrape failure (download failed or truncated, unexpected page); the previous file is untouched |
 
-`scripts/bbj-cache-cleanup.sh [--cache-dir DIR] [--dry-run] [--keep-days N] [--keep-current-days N]`
-keeps a cached jar when it was used in the last 14 days (`--keep-days`), or when it is the newest build
-of a version listed in `versions.json` **and** was used in the last 90 days (`--keep-current-days`).
-It deletes the other jars, stale build contexts, abandoned temp files and locks, and the pins of deleted
-workspaces. `--dry-run` deletes nothing and prints what it would remove. The last output line is
-`BBJ_CACHE_CLEANUP removed_jars=... freed_bytes=... eviction_skipped=... dry_run=...`.
+`scripts/bbj-cache-cleanup.sh [--cache-dir DIR] [--dry-run] [--no-docker] [--keep-days N] [--keep-current-days N]`
+is the daily auto-purge. Every workspace start touches the jar it uses; a jar pinned by a workspace whose
+container is running is always kept (and touched). Any other jar not used in the last 10 days
+(`--keep-days`) is deleted; `--keep-current-days` (default: same as `--keep-days`) can give the newest build
+of each listed version a longer grace. It also deletes stale build contexts, abandoned temp files and locks,
+the pins of deleted workspaces, and, unless `--no-docker`, Docker build cache unused for `--keep-days` days
+plus dangling images (each image build copies the 1.4 GB jar into a layer, so this is most of the space).
+Tagged images of stopped workspaces are kept. `--dry-run` deletes nothing and prints what it would remove.
+The last output line is
+`BBJ_CACHE_CLEANUP removed_jars=... freed_bytes=... kept_running=... docker_build_cache=... docker_dangling_images=... eviction_skipped=... dry_run=...`.
 
 | Exit code | Meaning |
 |-----------|---------|
