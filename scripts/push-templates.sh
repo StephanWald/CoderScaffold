@@ -188,10 +188,35 @@ _snapshot_bbj_versions() {
   fi
 
   if [[ -f "${cache}/versions.json" ]] && grep -q '"versions"' "${cache}/versions.json"; then
-    if cp "${cache}/versions.json" "${tdir}/bbj-versions.json"; then
-      local count
-      count="$(grep -c '^    "[0-9]*": {' "${tdir}/bbj-versions.json" || true)"
-      echo "Snapshotted ${cache}/versions.json -> bbj-services/bbj-versions.json (${count} version(s))"
+    # The snapshot carries the finished dropdown: "options" (newest first, versions below
+    # BBJ_MIN_VERSION dropped, nightly 000 last, labelled) and "default" (stable). The
+    # form's dynamic-parameters preview engine does not evaluate the tonumber/regex/sort
+    # pipeline the template used to build this list (the dropdown showed only 000), so
+    # the template now only reads these two fields.
+    if python3 - "${cache}/versions.json" "${tdir}/bbj-versions.json" "${BBJ_MIN_VERSION:-24.00}" <<'PY'
+import json, os, sys
+src, dst, minv = sys.argv[1:4]
+d = json.load(open(src))
+vs = d.get("versions", {})
+mn = int(minv.replace(".", ""))
+order = sorted((k for k in vs if len(k) == 4 and k.isdigit() and int(k) >= mn), reverse=True)
+if "000" in vs:
+    order.append("000")
+rc, st = d.get("rc", ""), d.get("stable", "")
+def label(v):
+    if v == "000":
+        return "Nightly trunk build (000)"
+    tag = " (release candidate)" if v == rc else (" (stable)" if v == st else "")
+    return "%s.%s%s" % (v[:2], v[2:], tag)
+d["options"] = [{"name": label(v), "value": v} for v in order]
+d["default"] = st if st in order else (order[0] if order else "000")
+with open(dst + ".tmp", "w") as f:
+    json.dump(d, f, indent=2)
+os.replace(dst + ".tmp", dst)
+print(len(order))
+PY
+    then
+      echo "Snapshotted ${cache}/versions.json -> bbj-services/bbj-versions.json (options above; min ${BBJ_MIN_VERSION:-24.00})"
     else
       echo "WARN: could not copy ${cache}/versions.json into the bbj-services template — the version dropdown may be stale." >&2
     fi

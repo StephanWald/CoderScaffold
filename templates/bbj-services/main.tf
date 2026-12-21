@@ -127,7 +127,9 @@ variable "bbj_cache_path" {
 }
 
 # Oldest BBj version offered in the bbj_version dropdown (NN.NN form). The nightly build
-# (000) is always offered. scripts/push-templates.sh passes BBJ_MIN_VERSION from .env.
+# (000) is always offered. The filter itself is applied at push time: scripts/push-templates.sh
+# writes the finished option list into bbj-versions.json from BBJ_MIN_VERSION (default 24.00)
+# and also passes it here, where it is only validated.
 variable "bbj_min_version" {
   description = "Oldest BBj version offered in the version dropdown, NN.NN form (e.g. 24.00). The nightly build (000) is always offered."
   type        = string
@@ -282,10 +284,10 @@ data "coder_parameter" "bbj_version" {
   order        = 2
 
   dynamic "option" {
-    for_each = local.bbj_version_list
+    for_each = local.bbj_version_options
     content {
-      name  = local.bbj_version_labels[option.value]
-      value = option.value
+      name  = option.value.name
+      value = option.value.value
     }
   }
 }
@@ -410,30 +412,17 @@ locals {
   # The live file, read at plan time on the provisioner (which has the cache mounted).
   bbj_live = try(jsondecode(file("${var.bbj_cache_path}/versions.json")), {})
 
-  # "24.00" -> 2400; versions are fixed-width 4-digit keys, so lexical sort order equals
-  # numeric order.
-  bbj_min_number        = tonumber(replace(var.bbj_min_version, ".", ""))
-  bbj_snapshot_versions = try(keys(local.bbj_snapshot.versions), [])
-  bbj_numbered_versions = [for v in local.bbj_snapshot_versions : v if can(regex("^[0-9]{4}$", v)) && tonumber(v) >= local.bbj_min_number]
-
-  # Newest first, then the nightly build.
-  bbj_version_list = concat(
-    reverse(sort(local.bbj_numbered_versions)),
-    contains(local.bbj_snapshot_versions, "000") ? ["000"] : []
-  )
+  # The dropdown is precomputed by scripts/push-templates.sh into the snapshot: "options"
+  # (newest first, filtered by bbj_min_version / BBJ_MIN_VERSION, nightly 000 last, with
+  # labels) and "default" (the stable version). Computing it here with tonumber/regex/sort
+  # worked in terraform but not in the form's dynamic-parameters preview engine, which
+  # then offered only 000.
+  bbj_version_options = try(local.bbj_snapshot.options, [])
+  bbj_version_default = try(local.bbj_snapshot.default, "000")
 
   # rc = highest real version, stable = second highest (computed by bbj-versions.sh).
   bbj_snap_rc     = try(local.bbj_snapshot.rc, "")
   bbj_snap_stable = try(local.bbj_snapshot.stable, "")
-  bbj_version_labels = {
-    for v in local.bbj_version_list : v => (
-      v == "000" ? "Nightly trunk build (000)" :
-      "${substr(v, 0, 2)}.${substr(v, 2, 2)}${v == local.bbj_snap_rc ? " (release candidate)" : (v == local.bbj_snap_stable ? " (stable)" : "")}"
-    )
-  }
-
-  # Default: the stable version when it is offered, else the first option, else the nightly.
-  bbj_version_default = contains(local.bbj_version_list, local.bbj_snap_stable) ? local.bbj_snap_stable : try(local.bbj_version_list[0], "000")
 
   # ── BBj jar resolution (per start; stop reuses the pin) ───────────────────
   # CH-2: for the chosen version + variant the jar is the NEWEST build of that version, so
