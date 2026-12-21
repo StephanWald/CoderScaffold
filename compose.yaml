@@ -85,12 +85,21 @@ services:
       # This volume is not required in a production environment - you may safely remove it.
       # Coder can recreate all the files it needs on restart.
       - coder_home:/home/coder
-      # BBj build context: operator-supplied BBj*.jar + certificate.bls + template Dockerfile +
-      # playback.properties. Bind-mounted read-only so the coder provisioner can build the
-      # bbj-services workspace image. Contents are license-gated and must NOT be committed to git.
+      # BBj license assets: operator-supplied certificate.bls + playback.properties. Bind-mounted
+      # read-only so the coder provisioner can copy them into the bbj-services build context.
+      # Contents are license-gated and must NOT be committed to git.
       # Source folder precedence: BBJ_ASSETS_PATH, then CODER_DATA_DIR/bbj-assets, then ./bbj-assets
       # (see README "Partitioning a new host"). Relative values resolve against this file's directory.
       - ${BBJ_ASSETS_PATH:-${CODER_DATA_DIR:-.}/bbj-assets}:/mnt/bbj-assets:ro
+      # BBj download cache (read-write): versions.json (written by the host job
+      # scripts/bbj-versions.sh), the cached BBj installer jars (about 1.3-1.7 GB each),
+      # per-jar build contexts and per-workspace pins. The bbj-services provisioner step
+      # (templates/bbj-services/bbj-fetch.sh) downloads a jar only when it is not cached yet.
+      # The folder must be owned by uid 1000 (the coder container user):
+      #   sudo install -d -o 1000 -g 1000 -m 755 /srv/coder/bbj-cache
+      # Source folder precedence: BBJ_CACHE_PATH, then CODER_DATA_DIR/bbj-cache, then ./bbj-cache.
+      # Relative values resolve against this file's directory.
+      - ${BBJ_CACHE_PATH:-${CODER_DATA_DIR:-.}/bbj-cache}:/mnt/bbj-cache
     depends_on:
       database:
         condition: service_healthy
