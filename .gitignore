@@ -26,6 +26,9 @@ templates/*/jars.json
 # templates/*/bbj-versions.json — push-script snapshot of the BBj version list for the
 # bbj-services parameter form; rebuilt at each push (scripts/push-templates.sh).
 templates/*/bbj-versions.json
+# templates/bbj-services/bbj-versions.sh — push-script copy of scripts/bbj-versions.sh, run by
+# bbj-index-refresh.sh at workspace start.
+templates/*/bbj-versions.sh
 # templates/*/claude-share-selftest.sh — push-staged self-test copy; rebuilt at
 # each push (canonical source lives at scripts/claude-share-selftest.sh).
 templates/*/claude-share-selftest.sh

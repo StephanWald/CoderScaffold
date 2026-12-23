@@ -187,6 +187,14 @@ _snapshot_bbj_versions() {
     echo "WARN: ${SCRIPT_DIR}/bbj-versions.sh is missing or not executable — skipping the versions.json refresh." >&2
   fi
 
+  # The template re-runs the scraper at workspace start (bbj-index-refresh.sh) when
+  # versions.json is older than 5 minutes, so it ships a copy of it (gitignored).
+  if cp "${SCRIPT_DIR}/bbj-versions.sh" "${tdir}/bbj-versions.sh"; then
+    echo "Staged scripts/bbj-versions.sh -> bbj-services/bbj-versions.sh (start-time index refresh)"
+  else
+    echo "WARN: could not stage bbj-versions.sh into bbj-services; starts will use the hourly versions.json only." >&2
+  fi
+
   if [[ -f "${cache}/versions.json" ]] && grep -q '"versions"' "${cache}/versions.json"; then
     # The snapshot carries the finished dropdown: "options" (newest first, versions below
     # BBJ_MIN_VERSION dropped, nightly 000 last, labelled) and "default" (stable). The

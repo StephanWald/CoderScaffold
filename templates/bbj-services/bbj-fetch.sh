@@ -33,6 +33,8 @@
 #   BBJ_DOCKERFILE          absolute path of the template Dockerfile (fetch)
 #   BBJ_CTX_DIR             build context dir; must lie directly under $BBJ_CACHE_DIR/ctx/
 #   BBJ_WORKSPACE_ID        workspace id (pin)
+#   BBJ_INDEX_STATUS, BBJ_INDEX_AGE  start-time versions.json refresh result (logged only,
+#                           see bbj-index-refresh.sh)
 #   BBJ_DOWNLOAD_CGI        default https://bbjserver.basis.cloud/cgi-bin/cloud-download.cgi
 #   BBJ_LOCK_WAIT_SECONDS   default 5400
 #   BBJ_LOCK_STALE_MINUTES  default 75
@@ -44,7 +46,7 @@
 #
 # Log lines:
 #   BBJ_PROBE jar=<jar> host=<host> bytes=<n>
-#   BBJ_FETCH jar=<jar> source=<src> cache=hit|downloaded bytes=<n> ctx=<dir>
+#   BBJ_FETCH jar=<jar> source=<src> cache=hit|downloaded bytes=<n> ctx=<dir> index=<status> index_age=<s>
 #   BBJ_PIN workspace=<id> jar=<jar>
 set -eu
 
@@ -60,6 +62,8 @@ set -eu
 : "${BBJ_DOCKERFILE:=}"
 : "${BBJ_CTX_DIR:=}"
 : "${BBJ_WORKSPACE_ID:=}"
+: "${BBJ_INDEX_STATUS:=unknown}"
+: "${BBJ_INDEX_AGE:=}"
 
 HELD_LOCK=""
 PART_FILE=""
@@ -348,5 +352,5 @@ for _e in "${BBJ_CTX_DIR}"/* "${BBJ_CTX_DIR}"/.[!.]* "${BBJ_CTX_DIR}"/..?*; do
 done
 touch "${BBJ_CTX_DIR}"
 
-log "BBJ_FETCH jar=${BBJ_JAR} source=${BBJ_JAR_SOURCE} cache=${CACHE_STATE} bytes=${BYTES} ctx=${BBJ_CTX_DIR}"
+log "BBJ_FETCH jar=${BBJ_JAR} source=${BBJ_JAR_SOURCE} cache=${CACHE_STATE} bytes=${BYTES} ctx=${BBJ_CTX_DIR} index=${BBJ_INDEX_STATUS} index_age=${BBJ_INDEX_AGE}"
 exit 0

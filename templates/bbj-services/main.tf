@@ -58,6 +58,10 @@ terraform {
       source  = "kreuzwerker/docker"
       version = "~> 4.7"
     }
+    external = {
+      source  = "hashicorp/external"
+      version = "~> 2.3"
+    }
   }
   required_version = ">= 1.9"
 }
@@ -409,8 +413,13 @@ locals {
   # snapshot -> {} -> an empty option list -> the parameter degrades to free text.
   bbj_snapshot = try(jsondecode(file("${path.module}/bbj-versions.json")), {})
 
-  # The live file, read at plan time on the provisioner (which has the cache mounted).
-  bbj_live = try(jsondecode(file("${var.bbj_cache_path}/versions.json")), {})
+  # The live file, read at plan time on the provisioner (which has the cache mounted). On a
+  # start the path comes from data.external.bbj_index, which first refreshes the file when
+  # it is older than 5 minutes; referencing its result makes file() wait for the refresh.
+  bbj_index_status = try(data.external.bbj_index[0].result.status, "skipped")
+  bbj_index_age    = try(data.external.bbj_index[0].result.age, "")
+  bbj_live_path    = try(data.external.bbj_index[0].result.path, "${var.bbj_cache_path}/versions.json")
+  bbj_live         = try(jsondecode(file(local.bbj_live_path)), {})
 
   # The dropdown is precomputed by scripts/push-templates.sh into the snapshot: "options"
   # (newest first, filtered by bbj_min_version / BBJ_MIN_VERSION, nightly 000 last, with
@@ -1041,6 +1050,18 @@ resource "docker_volume" "home_volume" {
 # HERE, loudly and with the remedy, at apply time (never as a plan-time precondition, so a
 # template push cannot fail on an empty cache). The jar name reaches the script only
 # through the environment, never inside a command string.
+# ── Builds index refresh (start only, plan time) ─────────────────────────────
+#
+# The hourly host cron (scripts/bbj-versions.sh) can lag up to an hour behind a new build.
+# On a START this re-scrapes the builds index first when versions.json is older than
+# 5 minutes (about 20 s, capped at 45 s), so the jar resolution in locals sees new builds.
+# Best effort: the script always exits 0; on failure the previous versions.json is used.
+# Stops and deletes (count 0) never scrape: they reuse the pin.
+data "external" "bbj_index" {
+  count   = data.coder_workspace.me.start_count
+  program = ["/bin/sh", "${abspath(path.module)}/bbj-index-refresh.sh", var.bbj_cache_path, "300", "45"]
+}
+
 resource "terraform_data" "bbj_fetch" {
   count            = data.coder_workspace.me.start_count
   triggers_replace = [local.bbj_jar, local.bbj_ctx_dir]
@@ -1057,6 +1078,9 @@ resource "terraform_data" "bbj_fetch" {
       BBJ_ASSETS_DIR = var.bbj_assets_path
       BBJ_DOCKERFILE = abspath("${path.module}/Dockerfile")
       BBJ_CTX_DIR    = local.bbj_ctx_dir
+      # Logged only: result of the start-time builds index refresh.
+      BBJ_INDEX_STATUS = local.bbj_index_status
+      BBJ_INDEX_AGE    = local.bbj_index_age
     }
   }
 }

@@ -173,7 +173,13 @@ files only**; it cannot read `/mnt/bbj-cache`. So the list of versions in the dr
 by `scripts/push-templates.sh` (`bbj-versions.json`). The jar resolution at build time reads the **live**
 `/mnt/bbj-cache/versions.json` instead. Consequences:
 
-- New builds of an existing version are picked up live, with no push.
+- New builds of an existing version are picked up live, with no push. On a **start**, the template
+  first refreshes `versions.json` when it is older than 5 minutes (`bbj-index-refresh.sh`, a plan-time
+  `data "external"` that runs the push-staged copy of `scripts/bbj-versions.sh`), so a build published
+  minutes ago is used without waiting for the hourly cron. The builds server takes about 20 s to render
+  the index, so such a start takes about 20 s longer (capped at 45 s). The refresh is best effort: on a
+  timeout or error the start uses the existing file. Concurrent starts share one refresh. The fetch log
+  line shows the outcome: `BBJ_FETCH ... index=fresh|refreshed|refreshed-by-other|timeout|failed index_age=<s>`.
 - A newly branched version (a new release candidate) appears in the dropdown, and the `release candidate` /
   `stable` labels move, only after the next `./scripts/push-templates.sh` run.
 - Resolution order on a start: the live `versions.json`; then the workspace's pin when it belongs to the
@@ -459,7 +465,8 @@ compose.yaml
       certificate.bls       ← operator-supplied
       playback.properties   ← operator-supplied (copy from templates/bbj-services/)
     /mnt/bbj-cache (read-write bind mount of BBJ_CACHE_PATH, owned by uid 1000)
-      versions.json         ← written hourly by scripts/bbj-versions.sh (builds index scrape)
+      versions.json         ← written hourly by scripts/bbj-versions.sh (builds index scrape), and at a
+                              workspace start when older than 5 minutes (bbj-index-refresh.sh)
       jars/<jar>, <jar>.ok  ← cached installers (downloaded once); .ok = verified size, mtime = last use
       jars/<jar>.lock/      ← download lock (mkdir lock)
       tmp/                  ← partial downloads, atomic-write staging
@@ -470,6 +477,8 @@ templates/bbj-services/
   Dockerfile                ← version-controlled; copied into each per-jar build context
   main.tf                   ← Coder template: bbj_version/bbj_variant parameters, start/stop jar resolution
   bbj-fetch.sh              ← provisioner-side probe/fetch/pin (POSIX sh)
+  bbj-index-refresh.sh      ← plan-time versions.json refresh on start (POSIX sh, always exits 0)
+  bbj-versions.sh           ← push-time copy of scripts/bbj-versions.sh (gitignored)
   bbj-versions.json         ← push-time snapshot of versions.json (gitignored; written by push-templates.sh)
   playback.properties       ← BBj silent-install answer file; version-controlled
   README.md                 ← this file

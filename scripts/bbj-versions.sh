@@ -42,8 +42,10 @@ set -euo pipefail
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 PROJECT_ROOT="$(cd "${SCRIPT_DIR}/.." && pwd)"
 
+# BBJ_VERSIONS_NO_DOTENV=1: skip .env (set by templates/bbj-services/bbj-index-refresh.sh,
+# which runs a copy of this script from a template directory that has no repo root).
 ENV_FILE="${PROJECT_ROOT}/.env"
-if [[ -f "${ENV_FILE}" ]]; then
+if [[ -z "${BBJ_VERSIONS_NO_DOTENV:-}" && -f "${ENV_FILE}" ]]; then
   set -a
   # shellcheck disable=SC1090
   source "${ENV_FILE}"
