@@ -31,7 +31,7 @@ See: .planning/PROJECT.md (updated 2026-06-18)
 Phase: Milestone v1.1 complete
 Plan: —
 Status: Awaiting next milestone
-Last activity: 2026-12-21 - Fast task de41a00: BBj cache daily auto-purge (10 days) incl. Docker build cache
+Last activity: 2026-12-23 - Fast task b96d54c: bbj-services refreshes the builds index at workspace start (> 5 min old)
 
 Previous activity: 2026-09-20 — Completed quick task 260920-osn: README gains a "BBj / BBjServices template" section documenting the BBj install-file workflow — place installer `*.jar`s + `certificate.bls` + `playback.properties` in `bbj-assets/` (BBJ_ASSETS_PATH default, mounted ro at /mnt/bbj-assets), then run `./scripts/push-templates.sh` (stages the Dockerfile, regenerates the jars.json dropdown snapshot). Commit d9d1dde.
 
@@ -208,6 +208,7 @@ None. All planned work for milestone v1.1 is complete.
 | 261221-5ut | bbj-services: BBj version+variant picker with on-demand jar download cache | 2026-12-21 | 49576da | [261221-5ut-bbj-services-switchable-bbj-installer-ch](./quick/261221-5ut-bbj-services-switchable-bbj-installer-ch/) |
 | fast | bbj-services: version dropdown precomputed at push time (preview engine showed only 000) | 2026-12-21 | 88abf3c | — |
 | fast | BBj cache auto-purge: 10 days unused, running workspaces kept, Docker build cache pruned, daily cron | 2026-12-21 | de41a00 | — |
+| fast | bbj-services: plan-time builds index refresh on start when versions.json > 5 min old (data "external", 45 s cap, best effort) | 2026-12-23 | b96d54c | — |
 
 ## Deferred Items
 
