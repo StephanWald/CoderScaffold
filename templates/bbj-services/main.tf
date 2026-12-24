@@ -415,7 +415,7 @@ locals {
 
   # The live file, read at plan time on the provisioner (which has the cache mounted). On a
   # start the path comes from data.external.bbj_index, which first refreshes the file when
-  # it is older than 5 minutes; referencing its result makes file() wait for the refresh.
+  # it is older than 1 minute; referencing its result makes file() wait for the refresh.
   bbj_index_status = try(data.external.bbj_index[0].result.status, "skipped")
   bbj_index_age    = try(data.external.bbj_index[0].result.age, "")
   bbj_live_path    = try(data.external.bbj_index[0].result.path, "${var.bbj_cache_path}/versions.json")
@@ -1054,12 +1054,12 @@ resource "docker_volume" "home_volume" {
 #
 # The hourly host cron (scripts/bbj-versions.sh) can lag up to an hour behind a new build.
 # On a START this re-scrapes the builds index first when versions.json is older than
-# 5 minutes (about 20 s, capped at 45 s), so the jar resolution in locals sees new builds.
+# 1 minute (about 20 s, capped at 45 s), so the jar resolution in locals sees new builds.
 # Best effort: the script always exits 0; on failure the previous versions.json is used.
 # Stops and deletes (count 0) never scrape: they reuse the pin.
 data "external" "bbj_index" {
   count   = data.coder_workspace.me.start_count
-  program = ["/bin/sh", "${abspath(path.module)}/bbj-index-refresh.sh", var.bbj_cache_path, "300", "45"]
+  program = ["/bin/sh", "${abspath(path.module)}/bbj-index-refresh.sh", var.bbj_cache_path, "60", "45"]
 }
 
 resource "terraform_data" "bbj_fetch" {

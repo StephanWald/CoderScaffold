@@ -174,7 +174,7 @@ by `scripts/push-templates.sh` (`bbj-versions.json`). The jar resolution at buil
 `/mnt/bbj-cache/versions.json` instead. Consequences:
 
 - New builds of an existing version are picked up live, with no push. On a **start**, the template
-  first refreshes `versions.json` when it is older than 5 minutes (`bbj-index-refresh.sh`, a plan-time
+  first refreshes `versions.json` when it is older than 1 minute (`bbj-index-refresh.sh`, a plan-time
   `data "external"` that runs the push-staged copy of `scripts/bbj-versions.sh`), so a build published
   minutes ago is used without waiting for the hourly cron. The builds server takes about 20 s to render
   the index, so such a start takes about 20 s longer (capped at 45 s). The refresh is best effort: on a
@@ -466,7 +466,7 @@ compose.yaml
       playback.properties   ← operator-supplied (copy from templates/bbj-services/)
     /mnt/bbj-cache (read-write bind mount of BBJ_CACHE_PATH, owned by uid 1000)
       versions.json         ← written hourly by scripts/bbj-versions.sh (builds index scrape), and at a
-                              workspace start when older than 5 minutes (bbj-index-refresh.sh)
+                              workspace start when older than 1 minute (bbj-index-refresh.sh)
       jars/<jar>, <jar>.ok  ← cached installers (downloaded once); .ok = verified size, mtime = last use
       jars/<jar>.lock/      ← download lock (mkdir lock)
       tmp/                  ← partial downloads, atomic-write staging

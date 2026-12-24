@@ -1427,7 +1427,7 @@ without a snapshot the version field degrades to free text.
 
 A new build of an existing version (a new nightly, a new release-candidate build) needs no push: the
 next workspace start reads the live `versions.json`, and first refreshes it from the builds index when it
-is older than 5 minutes (adds about 20 s to that start; best effort, capped at 45 s). A **newly branched version** (for example when the
+is older than 1 minute (adds about 20 s to that start; best effort, capped at 45 s). A **newly branched version** (for example when the
 next release candidate appears) shows up in the dropdown, with its `release candidate` / `stable` label,
 after the next `./scripts/push-templates.sh` run.
 
