@@ -31,7 +31,7 @@ See: .planning/PROJECT.md (updated 2026-06-18)
 Phase: Milestone v1.1 complete
 Plan: —
 Status: Awaiting next milestone
-Last activity: 2026-12-24 - Fast task 833a7dc: bbj-services start-time index refresh threshold 1 minute
+Last activity: 2026-12-27 - Fast task 72226ef: clipfromstr (OSC 52) in all workspace images
 
 Previous activity: 2026-09-20 — Completed quick task 260920-osn: README gains a "BBj / BBjServices template" section documenting the BBj install-file workflow — place installer `*.jar`s + `certificate.bls` + `playback.properties` in `bbj-assets/` (BBJ_ASSETS_PATH default, mounted ro at /mnt/bbj-assets), then run `./scripts/push-templates.sh` (stages the Dockerfile, regenerates the jars.json dropdown snapshot). Commit d9d1dde.
 
@@ -210,6 +210,7 @@ None. All planned work for milestone v1.1 is complete.
 | fast | BBj cache auto-purge: 10 days unused, running workspaces kept, Docker build cache pruned, daily cron | 2026-12-21 | de41a00 | — |
 | fast | bbj-services: plan-time builds index refresh on start when versions.json > 5 min old (data "external", 45 s cap, best effort) | 2026-12-23 | b96d54c | — |
 | fast | bbj-services: start-time builds index refresh threshold 5 min -> 1 min | 2026-12-24 | 833a7dc | — |
+| fast | All images: clipfromstr OSC 52 clipboard function in /etc/bash.bashrc, tmux set-clipboard on | 2026-12-27 | 72226ef | — |
 
 ## Deferred Items
 
