@@ -1579,6 +1579,22 @@ Together, tmux (server-side persistence) and keepalives (client-side liveness) s
 failure modes: tmux keeps your session alive through the disconnect; keepalives ensure the
 client detects and resets a stale link so you can reconnect rather than wait for a TCP timeout.
 
+#### Copy to your local clipboard: `clipfromstr`
+
+Every workspace image defines `clipfromstr` in `/etc/bash.bashrc`. It copies text to the clipboard
+of the terminal you are sitting at, using the OSC 52 escape sequence:
+
+```bash
+clipfromstr "some text"
+git log -1 --format=%H | clipfromstr
+clipfromstr < notes.txt
+```
+
+It works over `coder ssh` and inside the auto-attached tmux (the images set `set-clipboard on` in
+`/etc/tmux.conf`). Your local terminal must allow OSC 52 clipboard writes (iTerm2: Settings → General
+→ Selection → "Applications in terminal may access clipboard"; most other modern terminals allow it
+by default). Whether the Coder web terminal and IDE terminals honour it depends on those terminals.
+
 ### Home directory persistence
 
 Workspace home directories (`/home/coder`) are stored in per-workspace Docker volumes and

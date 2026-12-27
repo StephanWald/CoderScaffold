@@ -329,4 +329,23 @@ RUN set -eux; \
     /usr/local/bin/hc --version | grep -F "${HC_VERSION}"; \
     test -x /usr/local/bin/herdr-core
 
+# clipfromstr: copy text from a workspace shell to the LOCAL clipboard with OSC 52 (the
+# terminal emulator sets the clipboard, so it also works over `coder ssh`; whether the
+# Coder web terminal or an IDE terminal honours OSC 52 is up to that terminal). In
+# /etc/bash.bashrc (image layer) because ~/.bashrc is shadowed by the home volume; Ubuntu
+# bash reads it for every interactive shell, login shells via /etc/profile. tmux forwards
+# OSC 52 from programs only with set-clipboard on (its default "external" drops it).
+RUN printf '%s\n' \
+      '' \
+      '# Copy to the terminal clipboard via OSC 52.' \
+      '# usage: clipfromstr "text"   or   cmd | clipfromstr   or   clipfromstr < file' \
+      'clipfromstr() {' \
+      '  local data' \
+      '  if [ $# -gt 0 ]; then data=$(printf "%s" "$*" | base64 -w0)' \
+      '  else data=$(base64 -w0); fi' \
+      '  printf "\e]52;c;%s\a" "$data" > /dev/tty' \
+      '}' \
+      >> /etc/bash.bashrc \
+ && if [ -f /etc/tmux.conf ]; then echo 'set -g set-clipboard on' >> /etc/tmux.conf; fi
+
 USER coder
